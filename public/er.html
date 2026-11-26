@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lịch ER – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
+<link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="pw-page" id="root">
+<div class="pw-eyebrow">Earnings</div><h1>Lịch ER – Lịch Công Bố Kết Quả Kinh Doanh</h1>
+<p class="sub">Lịch báo cáo thu nhập các công ty Mỹ theo tuần (nguồn Nasdaq/Zacks). Bấm vào mã để mở Phân Tích ER tự động.</p>
+<div class="pw-card"><span class="pw-badge" data-badge="/api/earnings"></span>
+<div class="pw-row"><button class="pw-btn" id="er-prev">← Tuần trước</button><button class="pw-btn" id="er-today">Tuần này</button><button class="pw-btn" id="er-next">Tuần sau →</button>
+<input id="er-filter" class="pw-in" placeholder="Lọc mã / tên công ty" style="max-width:220px"><label class="pw-note"><input type="checkbox" id="er-big" checked> Chỉ vốn hoá ≥ 10 tỷ USD</label><label class="pw-note"><input type="checkbox" id="er-mine"> Chỉ watchlist</label></div>
+<div class="pw-tabs" id="er-days"></div>
+<div class="pw-tbl-wrap"><table class="pw-tbl" id="er-tbl"></table></div></div>
+</div>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/er.js"></script>
+</body></html>
