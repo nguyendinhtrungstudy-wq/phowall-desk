@@ -15,24 +15,88 @@
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(s);
     return dateOnly ? d.toLocaleDateString('vi-VN') : d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit', day: '2-digit', month: '2-digit' });
   };
+  PW.errText = (e, fallback) => {
+    const fb = fallback || 'Không tải được dữ liệu. Thử tải lại trang.';
+    if (e == null || e === '') return fb;
+    if (typeof e === 'string') {
+      const t = e.trim();
+      return (!t || t === 'undefined' || t === 'null') ? fb : t;
+    }
+    return PW.errText(e.message || e.error || e.statusText || '', fallback);
+  };
   PW.paintBadges = (base) => PW.$$('[data-badge="' + base + '"]').forEach((el) => {
     const m = PW.meta[base]; if (!m) return;
-    if (m.error) { el.className = 'pw-badge err'; el.innerHTML = '<i class="dot"></i>Lỗi nguồn: ' + PW.esc(m.error) + ' — không hiển thị dữ liệu cũ/giả'; return; }
-    const [lab, k] = FRESH[m.fresh] || [m.fresh, 'eod'];
+    if (m.loading && !m.error) { el.className = 'pw-badge dl'; el.innerHTML = '<i class="dot"></i>Đang tải dữ liệu…'; return; }
+    if (m.error) { el.className = 'pw-badge err'; el.innerHTML = '<i class="dot"></i>Lỗi nguồn: ' + PW.esc(PW.errText(m.error)) + ' — không hiển thị dữ liệu cũ/giả'; return; }
+    const pair = FRESH[m.fresh];
+    const lab = (pair && pair[0]) || (m.fresh && m.fresh !== 'undefined' ? m.fresh : 'Nguồn');
+    const k = (pair && pair[1]) || 'eod';
     const age = +m.age || 0, stale = m.stale === '1';
     el.className = 'pw-badge ' + (stale ? 'err' : k);
     el.innerHTML = '<i class="dot"></i>' + (stale ? '⚠ DỮ LIỆU CŨ ' + Math.round(age / 60) + ' phút (nguồn đang lỗi) · ' : '<b>' + lab + '</b> · ') +
-      PW.esc(m.source) + (m.dataTime ? ' · dữ liệu lúc ' + fmtT(m.dataTime) : '') + (m.note ? ' · ' + PW.esc(m.note) : '');
+      PW.esc(m.source || '') + (m.dataTime ? ' · dữ liệu lúc ' + fmtT(m.dataTime) : '') + (m.note ? ' · ' + PW.esc(m.note) : '');
   });
-  PW.api = async (path) => {
+  PW.api = async (path, opt) => {
     const base = path.split('?')[0];
-    const r = await fetch(path);
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) { PW.meta[base] = { error: j.error || r.statusText }; PW.paintBadges(base); throw new Error(j.error || r.statusText); }
-    const h = (k) => r.headers.get(k);
-    PW.meta[base] = { source: h('X-PW-Source'), fresh: h('X-PW-Fresh'), dataTime: h('X-PW-Data-Time'), fetched: h('X-PW-Fetched'), age: h('X-PW-Age'), stale: h('X-PW-Stale'), note: decodeURIComponent(h('X-PW-Note') || '') };
-    PW.paintBadges(base);
-    return j;
+    const tries = (opt && opt.tries) || 6;
+    const retryMs = (opt && opt.retryMs) || 2000;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    let last;
+    for (let i = 0; i < tries; i++) {
+      try {
+        const r = await fetch(path);
+        const raw = await r.text();
+        let j = null;
+        try { j = raw ? JSON.parse(raw) : {}; } catch (e) { j = null; }
+        if (r.status === 202 || (j && j.loading)) {
+          const msg = (j && (j.error || j.message)) || 'Đang tải dữ liệu…';
+          PW.meta[base] = { loading: true };
+          PW.paintBadges(base);
+          last = Object.assign(new Error(msg), { loading: true });
+          if (i < tries - 1) { await sleep(retryMs); continue; }
+          PW.meta[base] = { error: msg };
+          PW.paintBadges(base);
+          throw last;
+        }
+        if (!r.ok || j == null) {
+          const retryable = [502, 503, 504, 524].includes(r.status);
+          let msg;
+          if (j && (j.error || j.message)) msg = j.error || j.message;
+          else if (retryable) msg = 'Máy chủ đang lấy dữ liệu hoặc hết thời gian chờ (HTTP ' + r.status + '). Thử lại sau vài giây.';
+          else if (r.statusText && String(r.statusText).trim()) msg = r.statusText;
+          else msg = 'Lỗi máy chủ HTTP ' + r.status + (j == null ? ' (phản hồi không phải JSON)' : '');
+          msg = PW.errText(msg);
+          if (retryable && i < Math.min(3, tries) - 1) {
+            PW.meta[base] = { loading: true };
+            PW.paintBadges(base);
+            last = new Error(msg);
+            await sleep(retryMs);
+            continue;
+          }
+          PW.meta[base] = { error: msg };
+          PW.paintBadges(base);
+          throw new Error(msg);
+        }
+        const h = (k) => r.headers.get(k);
+        PW.meta[base] = { source: h('X-PW-Source'), fresh: h('X-PW-Fresh'), dataTime: h('X-PW-Data-Time'), fetched: h('X-PW-Fetched'), age: h('X-PW-Age'), stale: h('X-PW-Stale'), note: decodeURIComponent(h('X-PW-Note') || '') };
+        PW.paintBadges(base);
+        return j;
+      } catch (e) {
+        if (e && e.message && PW.meta[base] && PW.meta[base].error && !e.loading) throw e;
+        const net = !e || e.name === 'TypeError' || /fetch|network|abort|failed|load failed/i.test(e.message || '');
+        last = Object.assign(new Error(PW.errText(e, 'Không kết nối được máy chủ')), { loading: !!(e && e.loading) });
+        if ((net || (e && e.loading)) && i < tries - 1) {
+          PW.meta[base] = { loading: true };
+          PW.paintBadges(base);
+          await sleep(retryMs);
+          continue;
+        }
+        PW.meta[base] = { error: last.message };
+        PW.paintBadges(base);
+        throw last;
+      }
+    }
+    throw last || new Error('Không tải được dữ liệu. Thử tải lại trang.');
   };
   PW.fillTv = () => PW.$$('.pw-tvb').forEach((e) => { e.outerHTML = PW.tvBadge; });
   PW.badgeHtml = (base) => '<span class="pw-badge" data-badge="' + base + '"></span>';

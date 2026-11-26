@@ -42,6 +42,10 @@ SEC_UA = os.environ.get('SEC_UA', 'PhoWallDesk/1.0 personal-use contact@example.
 MAX_STALE = 900  # seconds a stale cache entry may be served after an upstream failure
 
 
+class LoadingError(RuntimeError):
+    """Raised when a heavy endpoint has no cached value yet; the handler returns HTTP 202."""
+
+
 def _ssl_context():
     """Verified TLS context. python.org macOS builds often lack CA certs until
     'Install Certificates.command' (or pip install certifi) is run; load system
@@ -72,8 +76,11 @@ SSL_CTX = _ssl_context()
 
 # ---------------------------------------------------------------- helpers
 _cache = {}
+_cache_err = {}          # key -> timestamp of last failed refresh
+_inflight = {}           # key -> {'ev': Event, 'err': Exception|None}
 _lock = threading.Lock()
 _tl = threading.local()
+DATA_DIR = os.path.join(ROOT, 'data')
 
 def _note(fetched, stale):
     m = getattr(_tl, 'meta', None)
@@ -81,26 +88,130 @@ def _note(fetched, stale):
     m['fetched'] = fetched if m['fetched'] is None else min(m['fetched'], fetched)
     m['stale'] = m['stale'] or stale
 
-def cached(key, ttl, fn):
-    now = time.time()
+def _disk_path(key):
+    safe = re.sub(r'[^A-Za-z0-9._+-]+', '_', key)[:100]
+    return os.path.join(DATA_DIR, 'cache-' + safe + '.json')
+
+def _disk_read(key):
+    try:
+        d = json.load(open(_disk_path(key), encoding='utf-8'))
+        if d.get('key') == key and 't' in d and 'v' in d:
+            return d['t'], d['v']
+    except Exception:
+        pass
+    return None
+
+def _disk_write(key, t, v):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        p = _disk_path(key); tmp = p + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'key': key, 't': t, 'v': v}, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+def hydrate_persistent_cache():
+    """Load last-good snapshots from data/cache-*.json into memory (no-op if the disk was wiped)."""
+    if not os.path.isdir(DATA_DIR): return 0
+    n = 0
+    for fn in os.listdir(DATA_DIR):
+        if not (fn.startswith('cache-') and fn.endswith('.json')): continue
+        try:
+            d = json.load(open(os.path.join(DATA_DIR, fn), encoding='utf-8'))
+            key, t, v = d['key'], d['t'], d['v']
+        except Exception:
+            continue
+        with _lock:
+            cur = _cache.get(key)
+            if cur is None or cur[0] < t:
+                _cache[key] = (t, v); n += 1
+    return n
+
+def _cache_get(key, load_disk=False):
     with _lock:
         hit = _cache.get(key)
-        if hit and now - hit[0] < ttl:
-            _note(hit[0], False)
-            return hit[1]
-    try:
-        val = fn()
-    except Exception:
-        with _lock:
-            hit = _cache.get(key)
-        if hit and now - hit[0] < MAX_STALE:  # stale data is served ONLY briefly and is flagged (X-PW-Stale + age) so the UI can label it
-            _note(hit[0], True)
-            return hit[1]
-        raise
+    if hit is None and load_disk:
+        disk = _disk_read(key)
+        if disk:
+            with _lock:
+                cur = _cache.get(key)
+                if cur is None or cur[0] < disk[0]:
+                    _cache[key] = disk; hit = disk
+                else:
+                    hit = cur
+    return hit
+
+def _refresh_async(key, fn, persist):
+    """Single-flight background (or joined) refresh. Returns the job dict."""
     with _lock:
-        _cache[key] = (now, val)
-    _note(now, False)
-    return val
+        job = _inflight.get(key)
+        if job: return job
+        job = {'ev': threading.Event(), 'err': None}
+        _inflight[key] = job
+    def run():
+        try:
+            val = fn()
+            t = time.time()
+            with _lock:
+                _cache[key] = (t, val)
+                _cache_err.pop(key, None)
+            if persist: _disk_write(key, t, val)
+        except Exception as e:
+            job['err'] = e
+            with _lock:
+                _cache_err[key] = time.time()
+        finally:
+            with _lock:
+                if _inflight.get(key) is job: _inflight.pop(key, None)
+            job['ev'].set()
+    threading.Thread(target=run, daemon=True, name='cache:' + str(key)[:40]).start()
+    return job
+
+def cached(key, ttl, fn, persist=False, max_stale=None, bg_refresh=False, wait=None):
+    """Cache `fn()` for `ttl` seconds.
+
+    persist: also write last-good to data/cache-*.json (survives process restart if the disk stays).
+    max_stale: after ttl, last-good may still be served this many seconds (flagged stale on failure).
+               Default MAX_STALE. A negative value means 'serve last-good forever'.
+    bg_refresh: if last-good exists, return it immediately and refresh in the background when past ttl.
+    wait: on a cold miss, wait this many seconds for an in-flight refresh, then raise LoadingError (HTTP 202).
+          Default None waits until the refresh finishes (legacy blocking behaviour).
+    """
+    if max_stale is None: max_stale = MAX_STALE
+    now = time.time()
+    hit = _cache_get(key, load_disk=persist)
+
+    def age_state(h, at=now):
+        if not h: return None
+        age = at - h[0]
+        if age < ttl: return 'fresh'
+        if max_stale < 0 or age < ttl + max_stale: return 'stale'
+        return 'expired'
+
+    state = age_state(hit)
+    if state == 'fresh':
+        _note(hit[0], False); return hit[1]
+    if state in ('stale', 'expired') and bg_refresh and hit:
+        _refresh_async(key, fn, persist)
+        with _lock: failed = key in _cache_err
+        _note(hit[0], True if failed else False)
+        return hit[1]
+
+    job = _refresh_async(key, fn, persist)
+    if wait is None: job['ev'].wait()
+    else: job['ev'].wait(wait)
+    hit2 = _cache_get(key, load_disk=persist)
+    st2 = age_state(hit2, time.time())
+    if st2 in ('fresh', 'stale'):
+        _note(hit2[0], st2 != 'fresh'); return hit2[1]
+    if hit and (st2 == 'expired' or age_state(hit, time.time()) in ('stale', 'expired', 'fresh')):
+        # last-good fallback (even if formally expired) rather than failing the request
+        _note(hit[0], True); return hit[1]
+    if not job['ev'].is_set():
+        raise LoadingError('Đang tải dữ liệu, vui lòng đợi vài giây…')
+    if job['err']: raise job['err']
+    raise LoadingError('Đang tải dữ liệu, vui lòng đợi vài giây…')
 
 def http_get(url, ua=BROWSER_UA, headers=None, timeout=25, raw=False):
     h = {'User-Agent': ua, 'Accept': '*/*', 'Accept-Encoding': 'gzip'}
@@ -1142,7 +1253,7 @@ def screener_all():
                         'c': num(r.get('netchange')), 'cp': num(r.get('pctchange')), 'v': num(r.get('volume'), 0), 'mc': num(r.get('marketCap')),
                         'sec': r.get('sector') or '', 'ind': r.get('industry') or '', 'ctry': r.get('country') or '', 'ipo': r.get('ipoyear') or ''})
         return out
-    return cached('screener:all', 120, go)
+    return cached('screener:all', 120, go, bg_refresh=True, max_stale=900, wait=8)
 
 # ---------------------------------------------------------------- Market internals (own build from S&P 500 + Nasdaq-100 quotes)
 def sp500_list():
@@ -1271,7 +1382,7 @@ def _vol(s):
     return float(m.group(1)) * {'K': 1e3, 'M': 1e6, 'B': 1e9, '': 1}[m.group(2)] if m else 0.0
 
 def internals_cached():
-    return cached('internals', 20, compute_internals)
+    return cached('internals', 20, compute_internals, bg_refresh=True, max_stale=900, wait=8)
 
 def heatmap_data():
     def go():
@@ -1284,7 +1395,7 @@ def heatmap_data():
             out.append({'s': s, 'n': nm, 'sec': sec, 'cp': x.get('changePct'), 'p': x['last'], 'mc': _mcap(x.get('mktCap')), 't': x.get('time')})
         if len(out) < 300: raise RuntimeError('too few quotes')
         return out
-    return cached('heatmap', 20, go)
+    return cached('heatmap', 20, go, bg_refresh=True, max_stale=900, wait=8)
 
 # intraday series (built by the server during the session; one sample / 60 s while the market is open)
 SERIES_LOCK = threading.Lock()
@@ -1324,8 +1435,11 @@ def internals_history():
     return json.load(open(os.path.join(ROOT, 'data', files[-1])))
 
 # ---------------------------------------------------------------- Liquidity gauge (Fed WALCL - TGA - RRP)
-def fred_series(sid, start):
-    txt = http_get(f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start}', timeout=10)
+H41_ZIP = 'https://www.federalreserve.gov/releases/h41/data/FRB_h41_xml.zip'
+FLOW_DEFAULT = 'SPY,QQQ,IWM,NVDA,TSLA,AAPL,AMD,MSFT,META,AMZN,GOOGL,PLTR,MU,AVGO'
+
+def fred_series(sid, start, timeout=6):
+    txt = http_get(f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start}', timeout=timeout)
     out = []
     for ln in txt.strip().split('\n')[1:]:
         p = ln.split(',')
@@ -1333,9 +1447,9 @@ def fred_series(sid, start):
     if not out: raise RuntimeError('empty FRED series ' + sid)
     return out
 
-def h41_week(release):  # release: datetime of the Thursday release
+def h41_week(release, timeout=8):  # release: datetime of the Thursday release
     url = f'https://www.federalreserve.gov/releases/h41/{release:%Y%m%d}/'
-    x = http_get(url, timeout=25)
+    x = http_get(url, timeout=timeout)
     for m in re.finditer(r'<tr[^>]*>(.*?)</tr>', x, re.S):
         row = m.group(1)
         if 't7r' in row and re.search(r'Total\s+assets', row):
@@ -1344,7 +1458,48 @@ def h41_week(release):  # release: datetime of the Thursday release
             if nums: return (release - timedelta(days=1)).strftime('%Y-%m-%d'), float(nums[0].replace(',', '')) / 1000.0
     raise RuntimeError('H.4.1 total assets not found ' + url)
 
-def liquidity_official(weeks=60):
+def h41_walcl_from_zip():
+    """All-banks Total Assets (WALCL) from the Fed H.4.1 SDMX zip — one download, not dozens of weekly HTML pages."""
+    raw = http_get(H41_ZIP, timeout=15, raw=True)
+    needle = b'SERIES_NAME="RESPPA_N.WW"'
+    endtag = b'</kf:Series>'
+    block = b''
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        with z.open('H41_data.xml') as f:
+            buf = b''; found = False; collected = b''
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk: break
+                data = buf + chunk
+                if not found:
+                    i = data.find(needle)
+                    if i == -1:
+                        buf = data[-len(needle) - 80:]
+                        continue
+                    j = data.rfind(b'<kf:Series', 0, i + 1)
+                    found = True
+                    data = data[j if j != -1 else i:]
+                collected += data
+                k = collected.find(endtag)
+                if k != -1:
+                    block = collected[:k + len(endtag)]
+                    break
+                if len(collected) > 2_000_000:
+                    raise RuntimeError('H.4.1 series block unexpectedly large')
+    if not block: raise RuntimeError('H.4.1 zip: series RESPPA_N.WW not found')
+    text = block.decode('utf-8', 'replace')
+    obs = re.findall(r'OBS_VALUE="([^"]+)"\s+TIME_PERIOD="([^"]+)"', text)
+    if not obs:
+        obs = [(v, d) for d, v in re.findall(r'TIME_PERIOD="([^"]+)"[^>]*OBS_VALUE="([^"]+)"', text)]
+    out = []
+    for v, d in obs:
+        try: out.append((d, float(v) / 1000.0))  # millions of USD -> billions
+        except ValueError: continue
+    out.sort(key=lambda x: x[0])
+    if len(out) < 8: raise RuntimeError('H.4.1 zip: not enough WALCL observations')
+    return out
+
+def h41_pages(weeks=36):
     from concurrent.futures import ThreadPoolExecutor
     today = datetime.now()
     thu = today - timedelta(days=(today.weekday() - 3) % 7)
@@ -1354,29 +1509,54 @@ def liquidity_official(weeks=60):
             try: return h41_week(d)
             except Exception: pass
         return None
-    with ThreadPoolExecutor(6) as ex: walcl = [w for w in ex.map(one, rel) if w]
-    walcl = sorted(set(walcl))
-    start = (today - timedelta(days=weeks * 7 + 10)).strftime('%Y-%m-%d')
-    tga = []
-    page = 1
+    with ThreadPoolExecutor(8) as ex: walcl = [w for w in ex.map(one, rel) if w]
+    return sorted(set(walcl))
+
+def _treasury_tga(start):
+    tga = []; page = 1
     while page <= 6:
         u = ('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?'
              f'filter=record_date:gte:{start}&sort=-record_date&page%5Bsize%5D=400&page%5Bnumber%5D={page}')
-        d = jget(u); rows = d.get('data') or []
+        d = jget(u, timeout=12); rows = d.get('data') or []
         for r in rows:
             if 'Treasury General Account (TGA) Closing Balance' in r['account_type'] or r['account_type'].startswith('Federal Reserve Account'):
                 v = num(r.get('open_today_bal')) if num(r.get('open_today_bal')) is not None else num(r.get('close_today_bal'))
                 if v is not None and 'TGA' in r['account_type']: tga.append((r['record_date'], v / 1000.0))
         if len(rows) < 400: break
         page += 1
-    rrp = []
-    d = jget(f'https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json?startDate={start}&endDate={today:%Y-%m-%d}')
+    if not tga: raise RuntimeError('Treasury DTS: no TGA rows')
+    return sorted(tga)
+
+def _nyfed_rrp(start):
+    today = datetime.now()
+    d = jget(f'https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json?startDate={start}&endDate={today:%Y-%m-%d}', timeout=12)
     byday = {}
     for op in (d.get('repo') or {}).get('operations', []):
         if op.get('operationType') == 'Reverse Repo' and op.get('totalAmtAccepted') is not None:
             byday[op['operationDate']] = byday.get(op['operationDate'], 0) + op['totalAmtAccepted'] / 1e9
-    rrp = sorted(byday.items())
-    return walcl, sorted(tga), rrp
+    return sorted(byday.items())
+
+def liquidity_official(weeks=60):
+    from concurrent.futures import ThreadPoolExecutor
+    today = datetime.now()
+    start = (today - timedelta(days=weeks * 7 + 10)).strftime('%Y-%m-%d')
+    def walcl_go():
+        try:
+            return [(d, v) for d, v in h41_walcl_from_zip() if d >= start]
+        except Exception:
+            return h41_pages(min(weeks, 36))
+    walcl = tga = rrp = None; errs = []
+    with ThreadPoolExecutor(3) as ex:
+        fw, ft, fr = ex.submit(walcl_go), ex.submit(_treasury_tga, start), ex.submit(_nyfed_rrp, start)
+        try: walcl = fw.result()
+        except Exception as e: errs.append('WALCL: ' + str(e)[:160])
+        try: tga = ft.result()
+        except Exception as e: errs.append('TGA: ' + str(e)[:160])
+        try: rrp = fr.result()
+        except Exception as e: errs.append('RRP: ' + str(e)[:160])
+    if not walcl or not tga:
+        raise RuntimeError('official liquidity incomplete: ' + ('; '.join(errs) or 'missing WALCL/TGA'))
+    return walcl, tga, rrp or []
 
 def _asof(series, date):
     best = None
@@ -1387,15 +1567,46 @@ def _asof(series, date):
 
 def liquidity():
     today = datetime.now(); start = (today - timedelta(days=400)).strftime('%Y-%m-%d')
-    source = 'FRED (WALCL, WTREGEN, RRPONTTLD)'
-    try:
+    from concurrent.futures import ThreadPoolExecutor
+    def try_fred():
         walcl = [(d, v / 1000.0) for d, v in fred_series('WALCL', start)]
         tga_raw = fred_series('WTREGEN', start); tga = [(d, v / 1000.0 if v > 20000 else v) for d, v in tga_raw]
         rrp = fred_series('RRPONTTLD', start)
-        sid = 'fred'
-    except Exception as e:
+        return 'fred', 'FRED (WALCL, WTREGEN, RRPONTTLD)', walcl, tga, rrp
+    def try_official():
+        walcl, tga, rrp = liquidity_official()
         source = 'Fed H.4.1 (Total assets = WALCL) + US Treasury Daily Treasury Statement (TGA) + NY Fed reverse-repo operations (FRED không truy cập được từ máy này)'
-        sid = 'official'; walcl, tga, rrp = liquidity_official()
+        return 'official', source, walcl, tga, rrp
+    sid = source = walcl = tga = rrp = None
+    fred_err = off_err = official_res = None
+    from concurrent.futures import as_completed
+    with ThreadPoolExecutor(2) as ex:
+        ff, fo = ex.submit(try_fred), ex.submit(try_official)
+        try:
+            for fut in as_completed([ff, fo], timeout=25):
+                try:
+                    res = fut.result()
+                except Exception as e:
+                    if fut is ff: fred_err = e
+                    else: off_err = e
+                    continue
+                if fut is ff:
+                    sid, source, walcl, tga, rrp = res
+                    break
+                official_res = res
+                if ff.done():
+                    try:
+                        sid, source, walcl, tga, rrp = ff.result(); break
+                    except Exception as e:
+                        fred_err = e
+                sid, source, walcl, tga, rrp = official_res
+                break
+        except TimeoutError:
+            pass
+        if walcl is None and official_res:
+            sid, source, walcl, tga, rrp = official_res
+        if walcl is None:
+            raise RuntimeError('liquidity sources failed: FRED: %s; official: %s' % (fred_err, off_err))
     spx = get_history('SPY', 420)
     rows = []
     for d, w in walcl:
@@ -2025,13 +2236,16 @@ def api(path, q):
     if path == '/api/screener':
         return get_screener(g('exchange', 'nasdaq'), g('sort', 'marketCap'), g('order', 'desc'), int(g('limit', 50)))
     if path == '/api/gex':
-        return cached('gex:' + g('symbol', 'SPY').upper(), 180, lambda: compute_gex(g('symbol', 'SPY')))
+        return cached('gex:' + g('symbol', 'SPY').upper(), 180, lambda: compute_gex(g('symbol', 'SPY')),
+                      persist=True, max_stale=1800, bg_refresh=True, wait=10)
     if path == '/api/flow':
-        syms = (g('symbols') or 'SPY,QQQ,IWM,NVDA,TSLA,AAPL,AMD,MSFT,META,AMZN,GOOGL,PLTR,MU,AVGO').split(',')
-        return cached('flow:' + ','.join(syms), 240, lambda: compute_flow(syms))
+        syms = (g('symbols') or FLOW_DEFAULT).split(',')
+        return cached('flow:' + ','.join(syms), 240, lambda: compute_flow(syms),
+                      persist=True, max_stale=1800, bg_refresh=True, wait=10)
     if path == '/api/rrg':
         syms = (g('symbols') or ','.join(SECTORS)).split(',')
-        return cached('rrg:' + ','.join(syms) + (g('bench') or ''), 1800, lambda: compute_rrg(syms, g('bench', 'SPY')))
+        return cached('rrg:' + ','.join(syms) + (g('bench') or ''), 1800, lambda: compute_rrg(syms, g('bench', 'SPY')),
+                      persist=True, max_stale=6 * 3600, bg_refresh=True, wait=10)
     if path == '/api/13f/funds':
         return [{'name': n, 'cik': c} for n, c in FUNDS]
     if path == '/api/13f':
@@ -2039,7 +2253,9 @@ def api(path, q):
     if path == '/api/financials':
         return financials(g('symbol', 'NVDA'))
     if path == '/api/congress':
-        return congress_recent(int(g('n', 20)))
+        n = int(g('n', 20))
+        return cached('congress:' + str(n), 1800, lambda: congress_recent(n),
+                      persist=True, max_stale=6 * 3600, bg_refresh=True, wait=10)
     if path == '/api/technicals':
         return technicals(g('symbol', 'SPY'))
     if path == '/api/internals':
@@ -2051,9 +2267,10 @@ def api(path, q):
     if path == '/api/screener/all':
         return screener_all()
     if path == '/api/liquidity':
-        return cached('liquidity', 3600, liquidity)
+        return cached('liquidity', 3600, liquidity, persist=True, max_stale=7 * 86400, bg_refresh=True, wait=12)
     if path == '/api/er':
-        return cached('er:' + g('symbol', 'NVDA').upper(), 900, lambda: er_analysis(g('symbol', 'NVDA')))
+        return cached('er:' + g('symbol', 'NVDA').upper(), 900, lambda: er_analysis(g('symbol', 'NVDA')),
+                      persist=True, max_stale=6 * 3600, bg_refresh=True, wait=10)
     if path == '/api/status':
         return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': len(_cache), 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}, 'live': live_status()}
     if path == '/api/health':
@@ -2083,6 +2300,9 @@ class Handler(SimpleHTTPRequestHandler):
                 code = 200 if res is not None else 404
                 body = json.dumps(res if res is not None else {'error': 'not found'}).encode()
                 hdr = freshness_headers(u.path, res, _tl.meta)
+            except LoadingError as e:
+                code = 202
+                body = json.dumps({'loading': True, 'error': str(e)[:300]}).encode()
             except Exception as e:
                 code = 502; body = json.dumps({'error': str(e)[:300]}).encode()
                 if os.environ.get('VERBOSE'): traceback.print_exc()
@@ -2096,9 +2316,38 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = u.path + '.html'
         return super().do_GET()
 
+def warmer_loop():
+    """Precompute heavy default payloads so the first user request after a cold start is instant."""
+    jobs = [
+        ('liquidity', lambda: cached('liquidity', 3600, liquidity, persist=True, max_stale=7 * 86400, bg_refresh=True, wait=90)),
+        ('internals', internals_cached),
+        ('heatmap', heatmap_data),
+        ('rrg', lambda: cached('rrg:' + ','.join(SECTORS), 1800, lambda: compute_rrg(list(SECTORS), 'SPY'),
+                               persist=True, max_stale=6 * 3600, bg_refresh=True, wait=90)),
+        ('flow', lambda: cached('flow:' + FLOW_DEFAULT, 240, lambda: compute_flow(FLOW_DEFAULT.split(',')),
+                                persist=True, max_stale=1800, bg_refresh=True, wait=90)),
+        ('gex', lambda: cached('gex:SPY', 180, lambda: compute_gex('SPY'), persist=True, max_stale=1800, bg_refresh=True, wait=90)),
+        ('congress', lambda: cached('congress:20', 1800, lambda: congress_recent(20), persist=True, max_stale=6 * 3600, bg_refresh=True, wait=90)),
+        ('news', lambda: get_news('top', None, 40)),
+        ('screener', lambda: get_screener('nasdaq', 'marketCap', 'desc', 50)),
+        ('er', lambda: cached('er:NVDA', 900, lambda: er_analysis('NVDA'), persist=True, max_stale=6 * 3600, bg_refresh=True, wait=90)),
+        ('13f', lambda: fund_13f(1067983)),
+    ]
+    while True:
+        for name, job in jobs:
+            try: job()
+            except LoadingError: pass
+            except Exception as e:
+                if os.environ.get('VERBOSE'): print('warm', name, e)
+            time.sleep(0.2)
+        time.sleep(180)
+
 if __name__ == '__main__':
     os.makedirs(os.path.join(ROOT, 'data'), exist_ok=True)
+    n = hydrate_persistent_cache()
+    if n and os.environ.get('VERBOSE'): print('hydrated', n, 'cache files')
     if not os.environ.get('NO_SAMPLER'): threading.Thread(target=sampler_loop, daemon=True).start()
+    if not os.environ.get('NO_WARMER'): threading.Thread(target=warmer_loop, daemon=True).start()
     srv = ThreadingHTTPServer((os.environ.get('HOST', '127.0.0.1'), PORT), Handler)
     print(f'Phố Wall Desk running at http://localhost:{PORT}  (Ctrl+C to stop)')
     try: srv.serve_forever()
