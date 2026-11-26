@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Watchlist – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
+<link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="pw-page" id="root">
+<div class="pw-eyebrow">Danh mục</div><h1>Watchlist &amp; Vị Thế</h1>
+<p class="sub">Không giới hạn số mã. Dữ liệu lưu trên trình duyệt này (localStorage) – có nút xuất/nhập để sao lưu. Giá làm mới mỗi 10 giây (kèm giá pre/after-market nếu có).</p>
+<div class="pw-row"><button class="pw-btn primary" id="wl-add">＋ Thêm mã</button><button class="pw-btn" id="wl-export">Xuất JSON</button><button class="pw-btn" id="wl-import">Nhập JSON</button><span class="pw-note" id="wl-time"></span></div>
+<span class="pw-badge" data-badge="/api/quotes"></span><div class="pw-kpis" id="pf-kpis"></div>
+<div class="pw-card"><div class="pw-tbl-wrap"><table class="pw-tbl" id="wl-tbl"></table></div>
+<div class="pw-note">Nhập số lượng &amp; giá vốn vào hai ô cuối mỗi dòng để xem lãi/lỗ (P&amp;L). Đây là sổ theo dõi thủ công – không kết nối broker.</div></div>
+<div class="pw-card"><h2 id="wl-chart-title">Biểu đồ</h2><span class="pw-tvb"></span><div class="pw-tvbox" id="wl-chart" style="height:520px"></div></div>
+</div>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/watchlist.js"></script>
+</body></html>

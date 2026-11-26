@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Thị Trường – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
+<link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="pw-page" id="root">
+<div class="pw-eyebrow">Thị trường</div><h1>Tổng Quan Thị Trường Mỹ</h1>
+<p class="sub">Chỉ số, hợp đồng tương lai, ngành (SPDR), hàng hoá &amp; lợi suất cập nhật tự động; bản đồ nhiệt và bộ lọc cổ phiếu dùng widget miễn phí của TradingView.</p>
+<div class="pw-card"><h2>Chỉ số &amp; Tài sản chính <span id="mk-time" class="pw-note"></span></h2><span class="pw-badge" data-badge="/api/quotes"></span> <span class="pw-badge dl"><i class="dot"></i><b>Trễ ~10 phút</b> · riêng hàng Futures (CME qua CNBC, không real-time)</span><div class="pw-tbl-wrap"><table class="pw-tbl" id="mk-tbl"></table></div></div>
+<div class="pw-card"><h2>Các nhóm ngành (SPDR ETF)</h2><span class="pw-badge" data-badge="/api/quotes"></span><div class="pw-tbl-wrap"><table class="pw-tbl" id="sec-tbl"></table></div></div>
+<div class="pw-card" id="heatmap-card"><h2>Bản đồ nhiệt S&amp;P 500</h2><span class="pw-tvb"></span><div class="pw-tvbox" id="heatmap" style="height:640px"></div></div>
+<div class="pw-grid c2"><div class="pw-card"><h2>Top tăng / giảm / sôi động nhất</h2><span class="pw-tvb"></span><div class="pw-tvbox" id="movers" style="height:560px"></div></div>
+<div class="pw-card"><h2>Biểu đồ nhanh</h2><span class="pw-tvb"></span><div class="pw-tvbox" id="mkchart" style="height:560px"></div></div></div>
+<div class="pw-card" id="screener-card"><h2>Bộ lọc cổ phiếu (Screener)</h2><span class="pw-tvb"></span><div class="pw-tvbox" id="screener" style="height:720px"></div></div>
+</div>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/market.js"></script>
+</body></html>
