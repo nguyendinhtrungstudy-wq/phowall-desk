@@ -47,10 +47,27 @@ function setTab(t) {
 document.getElementById('st-tab-rt').onclick = () => setTab('rt');
 document.getElementById('st-tab-tv').onclick = () => setTab('tv');
 function widgets() {
-  const tvs = (TVX ? TVX + ':' : '') + sym;
-  if (tab === 'rt') { const dk = document.documentElement.dataset.theme; if (!rt || rtTheme !== dk) { rtTheme = dk; rtMount(); } PW.tv('st-profile', 'symbol-profile', { symbol: tvs, width: '100%', height: '100%' }); PW.tv('st-fundamental', 'financials', { symbol: tvs, displayMode: 'regular', width: '100%', height: '100%' }); return; }
+  const special = PW.tvSafe ? PW.tvSafe(sym) : undefined;
+  const note = '<div class="pw-note" style="padding:14px">Widget TradingView miễn phí không hỗ trợ mã này (hiện dấu lỗi). Giá ở trên lấy từ CNBC, dữ liệu thật.</div>';
+  const skipFund = special !== undefined; // indices, yields, futures, commodities
+  if (special === null) {
+    ['st-chart', 'st-profile', 'st-fundamental'].forEach((id) => { const e = document.getElementById(id); if (e) e.innerHTML = note; });
+    if (tab === 'rt') { const dk = document.documentElement.dataset.theme; if (!rt || rtTheme !== dk) { rtTheme = dk; rtMount(); } }
+    return;
+  }
+  const tvs = special || ((TVX ? TVX + ':' : '') + sym);
+  if (tab === 'rt') {
+    const dk = document.documentElement.dataset.theme;
+    if (!rt || rtTheme !== dk) { rtTheme = dk; rtMount(); }
+    if (skipFund) { ['st-profile', 'st-fundamental'].forEach((id) => { const e = document.getElementById(id); if (e) e.innerHTML = note; }); }
+    else { PW.tv('st-profile', 'symbol-profile', { symbol: tvs, width: '100%', height: '100%' }); PW.tv('st-fundamental', 'financials', { symbol: tvs, displayMode: 'regular', width: '100%', height: '100%' }); }
+    return;
+  }
   PW.tv('st-chart', 'advanced-chart', { symbol: tvs, interval: 'D', timezone: 'America/New_York', style: '1', allow_symbol_change: true, studies: ['STD;SMA'], support_host: 'https://www.tradingview.com' });
-  PW.tv('st-profile', 'symbol-profile', { symbol: tvs, width: '100%', height: '100%' });
-  PW.tv('st-fundamental', 'financials', { symbol: tvs, displayMode: 'regular', width: '100%', height: '100%' });
+  if (skipFund) { ['st-profile', 'st-fundamental'].forEach((id) => { const e = document.getElementById(id); if (e) e.innerHTML = note; }); }
+  else {
+    PW.tv('st-profile', 'symbol-profile', { symbol: tvs, width: '100%', height: '100%' });
+    PW.tv('st-fundamental', 'financials', { symbol: tvs, displayMode: 'regular', width: '100%', height: '100%' });
+  }
 }
 PW.rerender = widgets; widgets(); quote(); tech(); news(); setInterval(quote, 10000);

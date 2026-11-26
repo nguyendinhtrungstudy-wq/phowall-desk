@@ -59,6 +59,9 @@
 
   function tvSymbol(sym) {
     const s = String(sym || 'SPY').trim().toUpperCase().replace(/\//g, '.');
+    const safe = PW.tvSafe ? PW.tvSafe(s) : undefined;
+    if (safe === null) return null;
+    if (safe) return safe;
     if (s === 'BRK-B' || s === 'BRK.B') return 'NYSE:BRK.B';
     if (s === 'BRK-A' || s === 'BRK.A') return 'NYSE:BRK.A';
     return s.replace('-', '.');
@@ -77,10 +80,15 @@
       return;
     }
     killRt(i); el.innerHTML = '';
+    const tvs = tvSymbol(cell.symbol);
+    if (!tvs) {
+      el.innerHTML = '<div class="pw-note" style="padding:14px">Widget TradingView miễn phí không hỗ trợ mã ' + PW.esc(cell.symbol) + ' (sẽ hiện dấu lỗi). Chuyển sang chế độ Real-time, hoặc chọn một mã cổ phiếu / ETF Mỹ (ví dụ SPY, QQQ).</div>';
+      return;
+    }
     const dark = document.documentElement.dataset.theme !== 'light';
     PW.tv(el, 'advanced-chart', {
       autosize: true,
-      symbol: tvSymbol(cell.symbol),
+      symbol: tvs,
       interval: cell.interval || 'D',
       timezone: 'America/New_York',
       theme: dark ? 'dark' : 'light',
