@@ -13,6 +13,10 @@ function gridCard(it) {
     <h3 class="post-grid-title">${esc(it.title)}</h3><p class="post-grid-description">${esc(it.summary)}</p>${meta(it)}</article></a>`;
 }
 function renderHero(items) {
+  if (!items || !items.length) {
+    document.getElementById('hero').innerHTML = '<div class="pw-note">Chưa có tin để hiển thị.</div>';
+    return;
+  }
   const withImg = items.filter((i) => i.image);
   const first = withImg[0] || items[0];
   const rest = items.filter((i) => i !== first).slice(0, 2);
@@ -29,6 +33,10 @@ function renderHero(items) {
 async function loadNews() {
   try {
     const top = await PW.api('/api/news?feed=top&limit=30');
+    if (!Array.isArray(top) || !top.length) {
+      document.getElementById('hero').innerHTML = '<div class="pw-err">Không tải được tin (danh sách trống).</div>';
+      return;
+    }
     renderHero(top);
     const used = new Set([top[0].title]);
     const sections = [['markets', 'THỊ TRƯỜNG TRONG NGÀY'], ['investing', 'ĐẦU TƯ & TÀI CHÍNH'], ['tech', 'CÔNG NGHỆ'], ['marketwatch', 'MARKETWATCH']];
@@ -40,7 +48,7 @@ async function loadNews() {
       el.insertAdjacentHTML('beforeend', `<section class="category-section"><div class="section-header"><h2 class="section-title">${title}</h2><a href="/news.html?feed=${feed}" class="see-all-btn">XEM TẤT CẢ</a></div><div class="post-grid-frame"><div class="post-grid">${items.map(gridCard).join('')}</div></div></section>`);
     }
     PW.fillImages(document);
-  } catch (e) { document.getElementById('hero').innerHTML = `<div class="pw-err">Không tải được tin: ${esc(e.message)}</div>`; }
+  } catch (e) { document.getElementById('hero').innerHTML = `<div class="pw-err">Không tải được tin: ${esc(e && e.message ? e.message : e)}</div>`; }
 }
 
 async function loadQuotes() {
@@ -62,6 +70,7 @@ let sqTitles = [];
 async function loadSquawk() {
   try {
     const items = await PW.api('/api/news?feed=squawk&limit=40');
+    if (!Array.isArray(items) || !items.length) { document.getElementById('squawk').innerHTML = '<li class="pw-note">Chưa có tin nóng.</li>'; return; }
     sqTitles = items.map((i) => i.title);
     document.getElementById('squawk').innerHTML = items.map((i) => `<li><time>${PW.ago(i.published)} · ${esc(i.source)}</time><a href="${esc(i.link)}" target="_blank" rel="noopener">${esc(i.title)}</a></li>`).join('');
   } catch (e) { document.getElementById('squawk').innerHTML = `<li class="pw-err">${esc(e.message)}</li>`; }

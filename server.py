@@ -10,7 +10,7 @@ Serves ./public and a small JSON API that proxies FREE public US-market sources:
 Run:  python3 server.py [port]
 """
 import sys, os, re, json, math, time, gzip, io, zipfile, subprocess, tempfile, threading, traceback
-import urllib.request, urllib.parse, urllib.error
+import urllib.request, urllib.parse, urllib.error, ssl
 import xml.etree.ElementTree as ET
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from datetime import datetime, timedelta, timezone
@@ -24,6 +24,35 @@ BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Ge
 SEC_UA = os.environ.get('SEC_UA', 'PhoWallDesk/1.0 personal-use contact@example.com')
 
 MAX_STALE = 900  # seconds a stale cache entry may be served after an upstream failure
+
+
+def _ssl_context():
+    """Verified TLS context. python.org macOS builds often lack CA certs until
+    'Install Certificates.command' (or pip install certifi) is run; load system
+    certs as a fallback. Verification stays on."""
+    ctx = ssl.create_default_context()
+    try:
+        import certifi
+        ctx.load_verify_locations(cafile=certifi.where())
+        return ctx
+    except Exception:
+        pass
+    if sys.platform == 'darwin':
+        for path in (
+            '/etc/ssl/cert.pem',
+            '/private/etc/ssl/cert.pem',
+            '/usr/local/etc/openssl@3/cert.pem',
+            '/opt/homebrew/etc/openssl@3/cert.pem',
+        ):
+            if os.path.isfile(path):
+                try:
+                    ctx.load_verify_locations(cafile=path)
+                    return ctx
+                except Exception:
+                    continue
+    return ctx
+
+SSL_CTX = _ssl_context()
 
 # ---------------------------------------------------------------- helpers
 _cache = {}
@@ -61,7 +90,7 @@ def http_get(url, ua=BROWSER_UA, headers=None, timeout=25, raw=False):
     h = {'User-Agent': ua, 'Accept': '*/*', 'Accept-Encoding': 'gzip'}
     if headers: h.update(headers)
     req = urllib.request.Request(url, headers=h)
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
         data = r.read()
         if r.headers.get('Content-Encoding') == 'gzip':
             data = gzip.decompress(data)
