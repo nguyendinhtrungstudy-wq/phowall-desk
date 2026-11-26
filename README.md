@@ -2,6 +2,7 @@
 
 Run:  `./start.sh`  (or `python3 server.py 8080`; Windows: `start.bat`) → open http://localhost:8080
 Needs only Python 3 (stdlib). `pdftotext` (poppler-utils) is needed only for the Congress page.
+Optional real-time prices: `FINNHUB_API_KEY=<free key from finnhub.io>` (see **Real-time prices** below).
 Optional: `SEC_UA="YourApp you@email.com"` (SEC EDGAR asks for a contact in the User-Agent).
 
 ## Pages
@@ -30,3 +31,11 @@ Optional: `SEC_UA="YourApp you@email.com"` (SEC EDGAR asks for a contact in the 
 
 ## Deploy on Render (free web service)
 This repo includes a `Dockerfile` and `render.yaml`. Create a Web Service from the GitHub repo (Docker runtime, free plan). Render sets `PORT`; the container sets `HOST=0.0.0.0`. `SEC_UA` is already in `render.yaml`. The free instance sleeps when idle, so the first request after a pause can take a minute, and Market Internal intraday sampling only runs while the service is awake during US market hours.
+
+## Real-time prices (optional, free Finnhub key)
+Without a key the site works as before (CNBC quotes polled every ~15 s). With a free key from https://finnhub.io/register the server keeps one websocket to Finnhub and streams trades to the browser (Server-Sent Events), so prices on Home (live strip + watchlist), Market, Watchlist and Stock pages tick live with a green/red flash and a "Real-time · Finnhub (IEX)" badge. If the key is missing or the stream drops, the pages silently keep polling.
+* Data is IEX-exchange trades (free tier), not the consolidated tape: usually within a few cents of the real price. Max 50 subscribed symbols (SPY, QQQ, DIA, IWM, mega caps, sector ETFs + the symbols you have on screen). Only regular-session trades overwrite table prices; extended-hours trades show only in the live strip (marked "ext").
+* Endpoints: `GET /api/live[?symbols=A,B]` (JSON snapshot), `GET /api/live/stream[?symbols=A,B]` (SSE). `/api/quotes` also merges fresher live trades.
+* **Mac/Linux local:** create a file `.env` next to `server.py` with one line `FINNHUB_API_KEY=your_key_here` (e.g. `echo 'FINNHUB_API_KEY=your_key_here' > .env` in Terminal), then run `./start.sh`. On Windows put the same line in `.env` and run `start.bat`. `.env` is git-ignored.
+* **Render:** Dashboard > phowall-desk > Environment > add `FINNHUB_API_KEY`, then save (it redeploys).
+* The websocket only stays open while a browser is using the site (closes after 10 min idle) and reconnects with backoff.

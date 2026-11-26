@@ -7,6 +7,7 @@ Serves ./public and a small JSON API that proxies FREE public US-market sources:
   history/options . Nasdaq public api (historical prices, option chains, earnings calendar, screener)
   filings ......... SEC EDGAR (13F holdings, XBRL company facts)  -> set SEC_UA env var to your contact
   congress ........ US House Clerk periodic-transaction-report index + PDFs
+  live prices ..... (optional) Finnhub websocket, enabled by env FINNHUB_API_KEY -> /api/live, /api/live/stream (SSE)
 Run:  python3 server.py [port]
 """
 import sys, os, re, json, math, time, gzip, io, zipfile, subprocess, tempfile, threading, traceback
@@ -20,6 +21,20 @@ from html import unescape
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PUBLIC = os.path.join(ROOT, 'public')
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get('PORT', 8080))
+def _load_dotenv():
+    """Optional local .env (KEY=value per line) so a key can live next to server.py; real environment variables win."""
+    p = os.path.join(ROOT, '.env')
+    if not os.path.isfile(p): return
+    try:
+        for line in open(p, encoding='utf-8-sig'):
+            line = line.strip()
+            if not line or line.startswith('#') or '=' not in line: continue
+            k, v = line.split('=', 1)
+            k = k.strip().replace('export ', '').strip(); v = v.strip().strip('"').strip("'")
+            if k and v and not os.environ.get(k): os.environ[k] = v
+    except Exception:
+        pass
+_load_dotenv()
 BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
 SEC_UA = os.environ.get('SEC_UA', 'PhoWallDesk/1.0 personal-use contact@example.com')
 
@@ -1179,6 +1194,317 @@ def er_summary_vi(sym, name, qs, sur, rx, has_pr, nxt):
     return L
 
 
+# ---------------------------------------------------------------- live prices (Finnhub websocket, optional)
+# Set FINNHUB_API_KEY (free key from finnhub.io) to get real-time US trades (IEX feed) streamed to the UI.
+# Without the key none of this runs and the site behaves exactly as before (CNBC polling).
+import socket, base64, hashlib, struct, random
+
+FINNHUB_KEY = os.environ.get('FINNHUB_API_KEY', '').strip()
+FINNHUB_WS = os.environ.get('FINNHUB_WS_URL', 'wss://ws.finnhub.io')          # overridable for tests
+FINNHUB_REST = os.environ.get('FINNHUB_REST_URL', 'https://finnhub.io/api/v1')
+LIVE_MAX_SYMS = 50          # Finnhub free tier limit
+LIVE_IDLE = 600             # close the websocket after this many seconds without any browser asking for live data
+LIVE_BASE = ['SPY', 'QQQ', 'DIA', 'IWM', 'NVDA', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'META', 'TSLA', 'AVGO', 'AMD', 'MU', 'NFLX', 'PLTR',
+             'XLK', 'XLF', 'XLE', 'XLV', 'XLY', 'XLC', 'XLI', 'XLP', 'XLU', 'XLB', 'XLRE', 'SMH']
+_LIVE_SYM_RE = re.compile(r'^[A-Z]{1,5}(\.[A-Z])?$')
+LIVE = {'state': 'off' if not FINNHUB_KEY else 'idle', 'err': None, 'connectedAt': None, 'lastMsg': 0, 'trades': {}, 'ref': {},
+        'subs': set(), 'req': {}, 'touched': 0, 'seq': 0, 'started': False}
+_live_lock = threading.Lock()
+
+def _nth_sunday(y, m, n):
+    d = datetime(y, m, 1)
+    d += timedelta(days=(6 - d.weekday()) % 7 + 7 * (n - 1))
+    return d
+
+def ny_time(ts):
+    """UTC epoch -> naive datetime in America/New_York (own DST rule, no tzdata needed)."""
+    u = datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=None)
+    start = _nth_sunday(u.year, 3, 2) + timedelta(hours=7)    # 2:00 EST = 07:00 UTC
+    end = _nth_sunday(u.year, 11, 1) + timedelta(hours=6)     # 2:00 EDT = 06:00 UTC
+    return u - timedelta(hours=4 if start <= u < end else 5)
+
+def is_regular_session(ts):
+    t = ny_time(ts)
+    return t.weekday() < 5 and (9, 30) <= (t.hour, t.minute) < (16, 0)
+
+class WSError(Exception):
+    def __init__(self, msg, status=None): super().__init__(msg); self.status = status
+
+class WSClient:
+    """Minimal RFC6455 client (text frames, ping/pong, close). Client frames are masked."""
+    def __init__(self, url, ctx):
+        self.u = urllib.parse.urlparse(url); self.ctx = ctx; self.sock = None; self.buf = b''; self.frag = b''
+    def connect(self, timeout=15):
+        u = self.u; tls = u.scheme == 'wss'
+        host = u.hostname; port = u.port or (443 if tls else 80)
+        s = socket.create_connection((host, port), timeout)
+        try:
+            if tls: s = self.ctx.wrap_socket(s, server_hostname=host)
+            key = base64.b64encode(os.urandom(16)).decode()
+            path = (u.path or '/') + ('?' + u.query if u.query else '')
+            s.sendall(('GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\n'
+                       'Sec-WebSocket-Version: 13\r\nUser-Agent: PhoWallDesk/1.0\r\n\r\n' % (path, u.netloc, key)).encode())
+            data = b''
+            while b'\r\n\r\n' not in data:
+                chunk = s.recv(4096)
+                if not chunk: raise WSError('connection closed during handshake')
+                data += chunk
+                if len(data) > 65536: raise WSError('handshake too large')
+            head, _, rest = data.partition(b'\r\n\r\n')
+            lines = head.decode('latin-1').split('\r\n')
+            status = int(lines[0].split()[1]) if len(lines[0].split()) > 1 else 0
+            if status != 101: raise WSError('handshake HTTP %s' % status, status)
+            hd = {l.split(':', 1)[0].strip().lower(): l.split(':', 1)[1].strip() for l in lines[1:] if ':' in l}
+            want = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+            if hd.get('sec-websocket-accept') != want: raise WSError('bad Sec-WebSocket-Accept')
+            self.buf = rest; s.settimeout(1.0); self.sock = s
+        except Exception:
+            try: s.close()
+            except Exception: pass
+            raise
+    def send(self, opcode, payload=b''):
+        n = len(payload); mask = os.urandom(4)
+        hdr = bytes([0x80 | opcode])
+        if n < 126: hdr += bytes([0x80 | n])
+        elif n < 65536: hdr += bytes([0x80 | 126]) + struct.pack('>H', n)
+        else: hdr += bytes([0x80 | 127]) + struct.pack('>Q', n)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(hdr + mask + masked)
+    def send_json(self, obj): self.send(1, json.dumps(obj).encode())
+    def _frame(self):
+        b = self.buf
+        if len(b) < 2: return None
+        op = b[0] & 0x0F; fin = bool(b[0] & 0x80); masked = bool(b[1] & 0x80); n = b[1] & 0x7F; i = 2
+        if n == 126:
+            if len(b) < 4: return None
+            n = struct.unpack('>H', b[2:4])[0]; i = 4
+        elif n == 127:
+            if len(b) < 10: return None
+            n = struct.unpack('>Q', b[2:10])[0]; i = 10
+        if masked: i += 4
+        if len(b) < i + n: return None
+        payload = b[i:i + n]
+        if masked:
+            m = b[i - 4:i]; payload = bytes(c ^ m[k % 4] for k, c in enumerate(payload))
+        self.buf = b[i + n:]
+        return op, fin, payload
+    def recv(self):
+        """Return text message (str), or None on timeout/control frame. Raises WSError on close."""
+        while True:
+            f = self._frame()
+            if f is None:
+                try: chunk = self.sock.recv(65536)
+                except (socket.timeout, TimeoutError): return None
+                if not chunk: raise WSError('connection closed by server')
+                self.buf += chunk; continue
+            op, fin, payload = f
+            if op == 9: self.send(10, payload); continue            # ping -> pong
+            if op == 10: continue
+            if op == 8:
+                try: self.send(8, payload[:2])
+                except Exception: pass
+                raise WSError('server closed websocket')
+            if op in (1, 2, 0):
+                self.frag += payload
+                if fin:
+                    msg, self.frag = self.frag, b''
+                    return msg.decode('utf-8', 'replace')
+    def close(self):
+        try: self.sock.close()
+        except Exception: pass
+
+def live_enabled(): return bool(FINNHUB_KEY)
+
+def live_touch(symbols=None):
+    """A browser asked for live data: wake the connection and remember which symbols it wants."""
+    if not FINNHUB_KEY: return
+    now = time.time()
+    with _live_lock:
+        LIVE['touched'] = now
+        for s in symbols or []:
+            s = s.strip().upper()
+            if _LIVE_SYM_RE.match(s): LIVE['req'][s] = now
+    live_start()
+
+def live_desired():
+    now = time.time()
+    with _live_lock:
+        for s in [s for s, t in LIVE['req'].items() if now - t > 3600]: del LIVE['req'][s]
+        extra = [s for s, t in sorted(LIVE['req'].items(), key=lambda kv: -kv[1]) if s not in LIVE_BASE]
+    return (LIVE_BASE + extra)[:LIVE_MAX_SYMS]
+
+def _live_ingest(msg):
+    try: d = json.loads(msg)
+    except ValueError: return
+    t = d.get('type')
+    if t == 'trade':
+        with _live_lock:
+            for x in d.get('data') or []:
+                s, p, ts = x.get('s'), x.get('p'), x.get('t')
+                if not s or p is None or not ts: continue
+                cur = LIVE['trades'].get(s)
+                if cur and ts < cur['t']: continue
+                LIVE['seq'] += 1
+                LIVE['trades'][s] = {'p': float(p), 't': int(ts), 'v': x.get('v'), 'reg': is_regular_session(ts / 1000), 'seq': LIVE['seq']}
+    elif t == 'error':
+        with _live_lock: LIVE['err'] = str(d.get('msg'))[:120]
+
+def _live_session():
+    ws = WSClient(FINNHUB_WS + '?token=' + FINNHUB_KEY, SSL_CTX)
+    with _live_lock: LIVE['state'] = 'connecting'
+    ws.connect()
+    with _live_lock:
+        LIVE['state'] = 'live'; LIVE['err'] = None; LIVE['connectedAt'] = time.time(); LIVE['lastMsg'] = time.time(); LIVE['subs'] = set()
+    last_ping = time.time()
+    try:
+        while True:
+            if time.time() - LIVE['touched'] > LIVE_IDLE: return 'idle'
+            want = set(live_desired())
+            for s in list(LIVE['subs'] - want)[:10]:
+                ws.send_json({'type': 'unsubscribe', 'symbol': s}); LIVE['subs'].discard(s)
+            for s in [s for s in live_desired() if s not in LIVE['subs']][:10]:
+                ws.send_json({'type': 'subscribe', 'symbol': s}); LIVE['subs'].add(s)
+            msg = ws.recv()
+            if msg is not None:
+                LIVE['lastMsg'] = time.time(); _live_ingest(msg)
+            elif time.time() - LIVE['lastMsg'] > 90:
+                raise WSError('no data for 90s')
+            if time.time() - last_ping > 25:
+                ws.send(9, b'pw'); last_ping = time.time()
+    finally:
+        ws.close()
+        with _live_lock: LIVE['state'] = 'idle'; LIVE['subs'] = set()
+
+def _live_manager():
+    backoff = 2
+    while True:
+        if time.time() - LIVE['touched'] > LIVE_IDLE:
+            time.sleep(2); continue
+        t0 = time.time()
+        try:
+            _live_session(); backoff = 2
+        except WSError as e:
+            with _live_lock: LIVE['err'] = str(e)[:120]
+            st = e.status
+            backoff = 300 if st in (401, 403) else 120 if st == 429 else min(backoff * 2, 120)
+        except Exception as e:
+            with _live_lock: LIVE['err'] = (type(e).__name__ + ': ' + str(e))[:120].replace(FINNHUB_KEY, '***')
+            backoff = min(backoff * 2, 120)
+        if time.time() - t0 > 60: backoff = 2
+        with _live_lock: LIVE['state'] = 'retry'
+        time.sleep(backoff)
+
+def _live_seeder():
+    """REST /quote (limit 60/min -> max ~48/min here) gives previous close and the last regular price when no trade has arrived yet."""
+    while True:
+        time.sleep(1)
+        if time.time() - LIVE['touched'] > LIVE_IDLE or LIVE['state'] not in ('live', 'connecting'): continue
+        now = time.time()
+        todo = [s for s in live_desired() if now - (LIVE['ref'].get(s) or {}).get('at', 0) > 900]
+        todo.sort(key=lambda s: s in LIVE_BASE)   # browser-requested extras first
+        for s in todo[:1]:
+            try:
+                req = urllib.request.Request(FINNHUB_REST + '/quote?symbol=' + urllib.parse.quote(s), headers={'X-Finnhub-Token': FINNHUB_KEY, 'User-Agent': 'PhoWallDesk/1.0'})
+                with urllib.request.urlopen(req, timeout=15, context=SSL_CTX) as r: q = json.loads(r.read().decode())
+                with _live_lock:
+                    LIVE['ref'][s] = {'c': q.get('c'), 'pc': q.get('pc'), 'h': q.get('h'), 'l': q.get('l'), 'o': q.get('o'), 't': q.get('t'), 'at': time.time()}
+            except urllib.error.HTTPError as e:
+                with _live_lock:
+                    LIVE['ref'].setdefault(s, {'at': time.time()})['at'] = time.time()
+                    if e.code == 429: LIVE['err'] = 'REST 429'
+                if e.code == 429: time.sleep(30)
+            except Exception:
+                with _live_lock: LIVE['ref'].setdefault(s, {'at': time.time()})['at'] = time.time()
+            time.sleep(1.3)
+
+def live_start():
+    if not FINNHUB_KEY: return
+    with _live_lock:
+        if LIVE['started']: return
+        LIVE['started'] = True
+    threading.Thread(target=_live_manager, daemon=True, name='finnhub-ws').start()
+    threading.Thread(target=_live_seeder, daemon=True, name='finnhub-rest').start()
+
+def live_item(s):
+    """Snapshot of one symbol or None."""
+    tr = LIVE['trades'].get(s); ref = LIVE['ref'].get(s) or {}
+    pc, c = ref.get('pc'), ref.get('c')
+    if tr:
+        price, ts, src, reg = tr['p'], tr['t'], 'ws', tr['reg']
+        base = pc if reg else (c or pc)     # extended-hours trade is measured against the regular close
+    elif c:
+        price, ts, src, reg, base = c, (ref.get('t') or 0) * 1000, 'rest', None, pc
+    else:
+        return None
+    it = {'s': s, 'p': price, 't': ts, 'src': src, 'reg': reg, 'pc': pc, 'seq': tr['seq'] if tr else 0}
+    if base:
+        it['chg'] = round(price - base, 4); it['pct'] = round((price / base - 1) * 100, 4)
+    return it
+
+def live_snapshot(symbols=None):
+    syms = symbols or sorted(set(live_desired()) | set(LIVE['trades']))
+    with _live_lock:
+        items = {s: it for s in syms for it in [live_item(s)] if it}
+        state = LIVE['state']; err = LIVE['err']
+    return {'enabled': live_enabled(), 'state': state, 'err': err, 'session': is_regular_session(time.time()),
+            'source': 'Finnhub (IEX)', 'time': int(time.time() * 1000), 'items': items}
+
+def live_status():
+    return {'enabled': live_enabled(), 'state': LIVE['state'], 'err': LIVE['err'], 'subscribed': len(LIVE['subs']), 'trades': len(LIVE['trades']),
+            'lastMsgAgo': round(time.time() - LIVE['lastMsg']) if LIVE['lastMsg'] else None}
+
+def live_merge_quotes(out):
+    """Overlay fresher live regular-session trades onto CNBC quotes (copy; the cache is untouched)."""
+    if not FINNHUB_KEY or not out: return out
+    res = None
+    for k, q in out.items():
+        tr = LIVE['trades'].get(k)
+        if not tr or not tr['reg'] or q.get('type') in ('FUTURE',) or str(k).startswith(('.', 'FUT:', '@')): continue
+        try: qt = datetime.fromisoformat(q['time']).timestamp() * 1000 if q.get('time') else 0
+        except Exception: qt = 0
+        if tr['t'] <= qt or q.get('mktStatus') not in ('REG_MKT', None): continue
+        n = dict(q); p = tr['p']; pc = q.get('prevClose') or (LIVE['ref'].get(k) or {}).get('pc')
+        n['last'] = p; n['live'] = True
+        n['time'] = datetime.fromtimestamp(tr['t'] / 1000, timezone.utc).isoformat()
+        if pc: n['prevClose'] = pc; n['change'] = round(p - pc, 4); n['changePct'] = round((p / pc - 1) * 100, 4)
+        if q.get('high') is not None: n['high'] = max(q['high'], p)
+        if q.get('low') is not None: n['low'] = min(q['low'], p)
+        if res is None: res = dict(out)
+        res[k] = n
+    return res if res is not None else out
+
+def live_stream(h, symbols):
+    """Server-Sent Events: a snapshot, then ~1 update/second with only the symbols that changed."""
+    h.send_response(200)
+    h.send_header('Content-Type', 'text/event-stream; charset=utf-8'); h.send_header('Cache-Control', 'no-cache, no-transform')
+    h.send_header('X-Accel-Buffering', 'no')
+    h.end_headers()
+    def ev(name, obj): h.wfile.write(('event: %s\ndata: %s\n\n' % (name, json.dumps(obj, separators=(',', ':')))).encode()); h.wfile.flush()
+    try:
+        if not FINNHUB_KEY:
+            ev('snapshot', {'enabled': False, 'items': {}}); return
+        live_touch(symbols)
+        snap = live_snapshot(); sent = {s: it['seq'] or it['p'] for s, it in snap['items'].items()}
+        want = set(symbols) | set(LIVE_BASE[:8]) if symbols else None
+        if want: snap['items'] = {s: v for s, v in snap['items'].items() if s in want}
+        ev('snapshot', snap)
+        sent = {s: (it['seq'], it['p']) for s, it in snap['items'].items()}
+        last_state = snap['state']; hb = time.time(); t_end = time.time() + 1500   # client reconnects automatically
+        while time.time() < t_end:
+            time.sleep(1); live_touch(symbols)
+            snap = live_snapshot(); ups = {}
+            for s, it in snap['items'].items():
+                if want and s not in want: continue
+                key = (it['seq'], it['p'])
+                if sent.get(s) != key: ups[s] = it; sent[s] = key
+            if ups or snap['state'] != last_state:
+                ev('tick', {'state': snap['state'], 'session': snap['session'], 'items': ups}); last_state = snap['state']; hb = time.time()
+            elif time.time() - hb > 15:
+                h.wfile.write(b': hb\n\n'); h.wfile.flush(); hb = time.time()
+    except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+        pass
+
+
 # ---------------------------------------------------------------- freshness metadata (shown as badges in the UI)
 SRC = {  # path -> (source, class)  class: realtime | delayed | eod | daily | quarterly | news
     '/api/quotes': ('CNBC quote service (Nasdaq/CTA last sale)', 'realtime'),
@@ -1249,7 +1575,13 @@ def freshness_headers(path, res, meta):
 def api(path, q):
     g = lambda k, d=None: (q.get(k) or [d])[0]
     if path == '/api/quotes':
-        return get_quotes((g('symbols') or '').split(','))
+        syms = (g('symbols') or '').split(',')
+        if FINNHUB_KEY and len(syms) <= 25: live_touch(syms)
+        return live_merge_quotes(get_quotes(syms))
+    if path == '/api/live':
+        syms = [x.strip().upper() for x in (g('symbols') or '').split(',') if x.strip()]
+        if FINNHUB_KEY: live_touch(syms)
+        return live_snapshot([x for x in syms if _LIVE_SYM_RE.match(x)] or None)
     if path == '/api/news':
         return get_news(g('feed', 'top'), (g('symbol') or '').upper() or None, int(g('limit', 40)))
     if path == '/api/og':
@@ -1294,7 +1626,7 @@ def api(path, q):
     if path == '/api/er':
         return cached('er:' + g('symbol', 'NVDA').upper(), 900, lambda: er_analysis(g('symbol', 'NVDA')))
     if path == '/api/status':
-        return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': len(_cache), 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}}
+        return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': len(_cache), 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}, 'live': live_status()}
     if path == '/api/health':
         return {'ok': True, 'time': datetime.now().isoformat()}
     return None
@@ -1310,6 +1642,10 @@ class Handler(SimpleHTTPRequestHandler):
         super().end_headers()
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == '/api/live/stream':
+            qs = urllib.parse.parse_qs(u.query)
+            syms = [x.strip().upper() for x in (qs.get('symbols') or [''])[0].split(',') if _LIVE_SYM_RE.match(x.strip().upper())][:40]
+            return live_stream(self, syms)
         if u.path.startswith('/api/'):
             _tl.meta = {'fetched': None, 'stale': False}
             hdr = {}
