@@ -238,14 +238,17 @@
     clearTimeout(PW.live.t); PW.live.t = setTimeout(openLive, 500);
   };
   PW.liveStrip = (el, syms) => { PW.live.strip = { el, syms }; PW.liveWatch(syms); };
+  const liveSubs = [];
+  PW.liveListen = (fn) => { liveSubs.push(fn); return () => { const i = liveSubs.indexOf(fn); if (i >= 0) liveSubs.splice(i, 1); }; };
+  const notify = (d) => liveSubs.forEach((f) => { try { f(d); } catch (x) {} });
   function openLive() {
     if (PW.live.off) return;
     if (PW.live.es) PW.live.es.close();
     let es;
     try { es = PW.live.es = new EventSource('/api/live/stream?symbols=' + [...PW.live.syms].slice(0, 40).join(',')); } catch (e) { return; }
-    es.addEventListener('snapshot', (e) => { try { const d = JSON.parse(e.data); if (d.enabled === false) { PW.live.off = true; es.close(); liveBadge(false); return; } applyLive(d); } catch (x) {} });
+    es.addEventListener('snapshot', (e) => { try { const d = JSON.parse(e.data); if (d.enabled === false) { PW.live.off = true; es.close(); liveBadge(false); notify(d); return; } applyLive(d); } catch (x) {} });
     es.addEventListener('tick', (e) => { try { applyLive(JSON.parse(e.data)); } catch (x) {} });
-    es.onerror = () => liveBadge(false);   // EventSource reconnects by itself; polling keeps working meanwhile
+    es.onerror = () => { liveBadge(false); notify({ state: 'error' }); };   // EventSource reconnects by itself; polling keeps working meanwhile
   }
   function liveBadge(on, session) {
     PW.live.on = on;
@@ -273,6 +276,7 @@
     return t;
   }
   function applyLive(d) {
+    notify(d);
     if (d.state === 'live' || d.state === 'connecting') liveBadge(d.state === 'live', d.session);
     const items = d.items || {};
     for (const sym of Object.keys(items)) {

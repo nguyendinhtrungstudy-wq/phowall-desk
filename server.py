@@ -7,6 +7,7 @@ Serves ./public and a small JSON API that proxies FREE public US-market sources:
   history/options . Nasdaq public api (historical prices, option chains, earnings calendar, screener)
   filings ......... SEC EDGAR (13F holdings, XBRL company facts)  -> set SEC_UA env var to your contact
   congress ........ US House Clerk periodic-transaction-report index + PDFs
+  candles ......... /api/bars (CNBC intraday + Nasdaq daily) for the real-time Lightweight Charts view
   live prices ..... (optional) Finnhub websocket, enabled by env FINNHUB_API_KEY -> /api/live, /api/live/stream (SSE)
 Run:  python3 server.py [port]
 """
@@ -297,6 +298,123 @@ def _history_full(sym):
         out.sort(key=lambda x: x['d'])
         return out
     return cached('hist:' + sym, 1800, go)
+
+# ---------------------------------------------------------------- candles for the real-time chart (CNBC intraday + Nasdaq daily)
+BAR_TFS = {'1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '1D': 86400, '1W': 604800}
+
+def _cnbc_chart(sym, rng):
+    """CNBC chart service: 1D = 1-minute bars incl. pre/after-market (last ~2 sessions), 5D = 5-minute bars (~8 sessions)."""
+    def go():
+        d = jget('https://ts-api.cnbc.com/harmony/app/charts/%s.json?symbol=%s' % (rng, urllib.parse.quote(cnbc_symbol(sym))))
+        rows = ((d.get('barData') or {}).get('priceBars')) or []
+        out = []
+        for r in rows:
+            try:
+                o, h, l, c = float(r['open']), float(r['high']), float(r['low']), float(r['close'])
+                t = int(r['tradeTimeinMills']) // 1000
+                if rng == '5D': t = (t + 60) // 300 * 300      # CNBC 5-minute buckets start at :x4 -> relabel to the standard :x0 grid
+                if ny_time(t).hour >= 20: continue
+                v = float(r.get('volume') or 0)
+                if ny_time(t).hour >= 16 or ny_time(t).hour < 4: v = 0.0   # CNBC after-hours volume is not usable (orders of magnitude too big)
+                out.append({'t': t, 'o': o, 'h': h, 'l': l, 'c': c, 'v': v})
+            except (KeyError, ValueError, TypeError): continue
+        out.sort(key=lambda x: x['t'])
+        if not out: raise RuntimeError('no intraday data')
+        return _clean_ext(out)
+    return cached('cnbcchart:%s:%s' % (rng, sym), 15, go)
+
+def _yahoo_chart(sym, interval, rng):
+    def go():
+        d = json.loads(http_get('https://query1.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=%s&includePrePost=true' % (urllib.parse.quote(sym.replace('.', '-')), rng, interval), ua='Mozilla/5.0'))
+        r = ((d.get('chart') or {}).get('result') or [None])[0]
+        if not r: raise RuntimeError('no yahoo data')
+        q = r['indicators']['quote'][0]; out = []
+        for i, t in enumerate(r.get('timestamp') or []):
+            o, h, l, c = q['open'][i], q['high'][i], q['low'][i], q['close'][i]
+            if None in (o, h, l, c) or int(t) % 60: continue      # off-grid stray ticks are dropped
+            out.append({'t': int(t), 'o': float(o), 'h': float(h), 'l': float(l), 'c': float(c), 'v': float(q['volume'][i] or 0)})
+        if not out: raise RuntimeError('no yahoo bars')
+        return _clean_ext(out)
+    return cached('yahoo:%s:%s:%s' % (sym, interval, rng), 60, go)
+
+def _clean_ext(bars):
+    """After-hours/pre-market feeds contain odd prints (wicks 3-6% away from every neighbour). Clamp such wicks on extended-hours bars only."""
+    n = len(bars)
+    for i, b in enumerate(bars):
+        if is_regular_session(b['t']): continue
+        pc = bars[i - 1]['c'] if i else b['o']; no = bars[i + 1]['o'] if i + 1 < n else b['c']
+        lo = min(b['o'], b['c'], pc, no); hi = max(b['o'], b['c'], pc, no)
+        if b['l'] < lo * 0.99: b['l'] = min(b['o'], b['c'])
+        if b['h'] > hi * 1.01: b['h'] = max(b['o'], b['c'])
+    return bars
+
+def _ny_off(ts):
+    return int((ny_time(ts) - datetime.fromtimestamp(ts, timezone.utc).replace(tzinfo=None)).total_seconds())
+
+def _agg_intraday(bars, step):
+    """Aggregate lower-timeframe bars into step-second buckets aligned to New York wall-clock."""
+    out = []; cur = None
+    for b in bars:
+        off = _ny_off(b['t']); loc = b['t'] + off
+        if step == 3600:   # same grid as TradingView/Yahoo: regular session 09:30-16:00 in hours from :30, otherwise on the hour
+            sod = loc % 86400; base = loc - sod
+            k = base + (34200 + (sod - 34200) // 3600 * 3600 if 34200 <= sod < 57600 else sod // 3600 * 3600) - off
+        else: k = (loc // step) * step - off
+        if cur is None or cur['t'] != k:
+            cur = {'t': k, 'o': b['o'], 'h': b['h'], 'l': b['l'], 'c': b['c'], 'v': b['v']}; out.append(cur)
+        else:
+            cur['h'] = max(cur['h'], b['h']); cur['l'] = min(cur['l'], b['l']); cur['c'] = b['c']; cur['v'] += b['v']
+    return out
+
+def _regular_session_day(bars):
+    """OHLCV of the most recent regular session (09:30-16:00 ET) found in intraday bars -> daily bar."""
+    reg = [b for b in bars if is_regular_session(b['t'])]
+    if not reg: return None
+    day = ny_time(reg[-1]['t']).strftime('%Y-%m-%d')
+    rs = [b for b in reg if ny_time(b['t']).strftime('%Y-%m-%d') == day]
+    return {'d': day, 'o': rs[0]['o'], 'h': max(b['h'] for b in rs), 'l': min(b['l'] for b in rs), 'c': rs[-1]['c'], 'v': sum(b['v'] for b in rs)}
+
+def _agg_weekly(rows):
+    out = []; cur = None
+    for r in rows:
+        dt = datetime.strptime(r['d'], '%Y-%m-%d'); wk = (dt - timedelta(days=dt.weekday())).strftime('%Y-%m-%d')
+        if cur is None or cur['d'] != wk:
+            cur = {'d': wk, 'o': r['o'], 'h': r['h'], 'l': r['l'], 'c': r['c'], 'v': r['v']}; out.append(cur)
+        else:
+            cur['h'] = max(cur['h'], r['h']); cur['l'] = min(cur['l'], r['l']); cur['c'] = r['c']; cur['v'] += r['v']
+    return out
+
+def get_bars(sym, tf):
+    sym = sym.strip().upper()
+    if not re.match(r'^[A-Z0-9.\-^]{1,10}$', sym): raise ValueError('bad symbol')
+    if tf not in BAR_TFS: raise ValueError('bad timeframe')
+    res = {'symbol': sym, 'tf': tf}
+    if tf in ('1D', '1W'):
+        rows = [r for r in get_history(sym, 900) if None not in (r['o'], r['h'], r['l'], r['c'])]
+        src = 'Nasdaq historical prices'
+        try:
+            today = _regular_session_day(_cnbc_chart(sym, '1D'))
+            if today and rows and today['d'] > rows[-1]['d']:
+                rows = rows + [today]; src += ' + CNBC (today session)'
+        except Exception: pass
+        if tf == '1W': rows = _agg_weekly(rows)
+        res.update(kind='daily', source=src, bars=[{'d': r['d'], 'o': r['o'], 'h': r['h'], 'l': r['l'], 'c': r['c'], 'v': r['v'] or 0} for r in rows])
+        return res
+    bars = None; src = ''
+    if tf != '1m':
+        try:   # Yahoo chart: correctly aligned bars and deeper history; falls back to CNBC when unreachable
+            iv, rng = {'5m': ('5m', '30d'), '15m': ('15m', '60d'), '30m': ('30m', '60d'), '1h': ('60m', '730d')}[tf]
+            bars = _yahoo_chart(sym, iv, rng); src = 'Yahoo Finance chart (%s bars incl. pre/after-market)' % tf
+        except Exception: bars = None
+    if bars is None:
+        if tf == '1m':
+            bars, src = _cnbc_chart(sym, '1D'), 'CNBC chart (1m bars incl. pre/after-market, last ~2 sessions)'
+        else:
+            c5 = _cnbc_chart(sym, '5D')
+            bars = c5 if tf == '5m' else _agg_intraday(c5, BAR_TFS[tf])
+            src = 'CNBC chart (%s bars, last ~8 sessions)' % tf
+    res.update(kind='intraday', source=src, bars=bars[-{'1m': 2000, '5m': 3000, '15m': 3000, '30m': 2500, '1h': 3000}[tf]:])
+    return res
 
 def get_earnings(date):
     def go():
@@ -1499,7 +1617,7 @@ LIVE_BASE = ['SPY', 'QQQ', 'DIA', 'IWM', 'NVDA', 'AAPL', 'MSFT', 'GOOGL', 'AMZN'
              'XLK', 'XLF', 'XLE', 'XLV', 'XLY', 'XLC', 'XLI', 'XLP', 'XLU', 'XLB', 'XLRE', 'SMH']
 _LIVE_SYM_RE = re.compile(r'^[A-Z]{1,5}(\.[A-Z])?$')
 LIVE = {'state': 'off' if not FINNHUB_KEY else 'idle', 'err': None, 'connectedAt': None, 'lastMsg': 0, 'trades': {}, 'ref': {},
-        'subs': set(), 'req': {}, 'touched': 0, 'seq': 0, 'started': False}
+        'subs': set(), 'req': {}, 'touched': 0, 'seq': 0, 'started': False, 'm1': {}}
 _live_lock = threading.Lock()
 
 def _nth_sunday(y, m, n):
@@ -1637,6 +1755,11 @@ def _live_ingest(msg):
                 if cur and ts < cur['t']: continue
                 LIVE['seq'] += 1
                 LIVE['trades'][s] = {'p': float(p), 't': int(ts), 'v': x.get('v'), 'reg': is_regular_session(ts / 1000), 'seq': LIVE['seq']}
+                # current 1-minute bar built from every trade (o,h,l,c + IEX volume): the browser uses it so ticks inside one second are not lost
+                mk = int(ts) // 60000 * 60000; fp = float(p); b = LIVE['m1'].get(s)
+                if not b or mk > b[0]: LIVE['m1'][s] = [mk, fp, fp, fp, fp, float(x.get('v') or 0)]
+                elif mk == b[0]:
+                    b[2] = max(b[2], fp); b[3] = min(b[3], fp); b[4] = fp; b[5] += float(x.get('v') or 0)
     elif t == 'error':
         with _live_lock: LIVE['err'] = str(d.get('msg'))[:120]
 
@@ -1728,6 +1851,7 @@ def live_item(s):
     else:
         return None
     it = {'s': s, 'p': price, 't': ts, 'src': src, 'reg': reg, 'pc': pc, 'seq': tr['seq'] if tr else 0}
+    if tr and LIVE['m1'].get(s): it['b'] = list(LIVE['m1'][s])
     if base:
         it['chg'] = round(price - base, 4); it['pct'] = round((price / base - 1) * 100, 4)
     return it
@@ -1804,6 +1928,7 @@ SRC = {  # path -> (source, class)  class: realtime | delayed | eod | daily | qu
     '/api/search': ('Nasdaq symbol lookup', 'daily'),
     '/api/symbols': ('SEC company_tickers_exchange + Nasdaq screener', 'daily'),
     '/api/history': ('Nasdaq historical prices', 'eod'),
+    '/api/bars': ('CNBC chart (intraday) + Nasdaq historical (daily); live ticks from Finnhub (IEX) when enabled', 'realtime'),
     '/api/technicals': ('Nasdaq historical prices (own calculation)', 'eod'),
     '/api/earnings': ('Nasdaq earnings calendar (Zacks)', 'daily'),
     '/api/screener': ('Nasdaq screener', 'delayed'),
@@ -1841,6 +1966,12 @@ def freshness_headers(path, res, meta):
                 elif age > 600: cls = 'closed'; note = 'Giao dịch thưa hoặc đã đóng cửa'
         elif path == '/api/news' and isinstance(res, list) and res: data_time = datetime.fromtimestamp(res[0]['ts'], timezone.utc).isoformat()
         elif path in ('/api/history', '/api/technicals') and isinstance(res, list) and res: data_time = res[-1]['d']
+        elif path == '/api/bars' and isinstance(res, dict) and res.get('bars'):
+            lb = res['bars'][-1]; source = res.get('source') or source
+            if res.get('kind') == 'intraday':
+                data_time = datetime.fromtimestamp(lb['t'], timezone.utc).isoformat()
+                if now - lb['t'] > 1200: cls = 'closed'; note = 'Thị trường đóng cửa – nến của phiên gần nhất'
+            else: data_time = lb['d']; cls = 'eod'; note = 'Nến ngày: lịch sử Nasdaq, phiên hôm nay lấy từ CNBC'
         elif path == '/api/internals' and isinstance(res, dict):
             data_time = res.get('latestQuoteTime')
             if not _market_open(res): cls = 'closed'; note = 'Thị trường đóng cửa – số liệu của phiên gần nhất'
@@ -1885,6 +2016,10 @@ def api(path, q):
     if path == '/api/history':
         h = get_history(g('symbol', 'SPY'), int(g('days', 800)))
         return h
+    if path == '/api/bars':
+        sym = (g('symbol', 'SPY') or 'SPY')
+        if FINNHUB_KEY and _LIVE_SYM_RE.match(sym.strip().upper()): live_touch([sym])
+        return get_bars(sym, g('tf', '5m'))
     if path == '/api/earnings':
         return get_earnings(g('date', datetime.now().strftime('%Y-%m-%d')))
     if path == '/api/screener':
