@@ -6,17 +6,21 @@
 <link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
 <link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
-<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css"><link rel="stylesheet" href="/css/rtchart.css">
 </head>
 <body>
 <div class="pw-page" id="root">
 <div class="pw-eyebrow" id="st-eyebrow">Cổ phiếu</div><h1 id="st-title">…</h1><span class="pw-badge" data-badge="/api/quotes"></span><div id="st-price" class="pw-row" style="font-size:18px"></div>
 <div class="pw-row"><button class="pw-btn" id="st-watch">☆ Thêm vào watchlist</button><a class="pw-btn" id="st-gex" href="#">GEX</a><a class="pw-btn" id="st-fin" href="#">Tài chính 20 năm</a></div>
-<div class="pw-card"><span class="pw-tvb"></span><div class="pw-tvbox" id="st-chart" style="height:560px"></div></div>
+<div class="pw-card"><div class="pw-row" style="margin-bottom:8px"><span class="rt-tabs"><button type="button" id="st-tab-rt" class="is-on">Real-time (Finnhub)</button><button type="button" id="st-tab-tv">TradingView (trễ ~15 phút)</button></span><a class="pw-btn" href="/charts.html">Đa biểu đồ</a></div>
+<div id="st-rt" style="height:600px;position:relative"></div><div id="st-tvwrap" hidden><span class="pw-tvb"></span><div class="pw-tvbox" id="st-chart" style="height:560px"></div></div></div>
 <div class="pw-grid c2"><div class="pw-card"><h2>Chỉ số chính</h2><span class="pw-badge" data-badge="/api/quotes"></span><div id="st-stats"></div></div><div class="pw-card"><h2>Nhận định kỹ thuật (theo quy tắc, không phải AI)</h2><div id="st-tech"></div></div></div>
 <div class="pw-grid c2"><div class="pw-card"><h2>Hồ sơ công ty</h2><span class="pw-badge q"><i class="dot"></i><b>Theo quý</b> · TradingView company profile widget</span><div class="pw-tvbox" id="st-profile" style="height:380px"></div></div><div class="pw-card"><h2>Báo cáo tài chính (TradingView)</h2><div class="pw-tvbox" id="st-fundamental" style="height:380px"></div></div></div>
 <div class="pw-card"><h2>Tin tức về mã này</h2><span class="pw-badge" data-badge="/api/news"></span><div class="pw-news" id="st-news"><div class="pw-load">Đang tải…</div></div></div>
 </div>
-<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="https://unpkg.com/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
+<script>window.LightweightCharts||document.write('<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"><\/script>')</script>
+<script>window.LightweightCharts||document.write('<script src="/vendor/lightweight-charts.standalone.production.js"><\/script>')</script>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script><script src="/js/rtchart.js"></script>
 <script src="/js/stock.js"></script>
 </body></html>

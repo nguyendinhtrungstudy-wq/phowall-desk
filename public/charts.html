@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
 <link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
 <link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
-<link rel="stylesheet" href="/css/autocomplete.css"><link rel="stylesheet" href="/css/charts.css">
+<link rel="stylesheet" href="/css/autocomplete.css"><link rel="stylesheet" href="/css/charts.css"><link rel="stylesheet" href="/css/rtchart.css">
 </head>
 <body class="mc-page">
 <div class="mc-shell">
@@ -17,11 +17,16 @@
     <label class="mc-tog"><input type="checkbox" id="mc-sync-int"> Đồng bộ khung thời gian</label>
     <label class="mc-tog"><input type="checkbox" id="mc-sync-sym"> Đồng bộ mã</label>
     <button class="pw-btn" type="button" id="mc-reset" title="Khôi phục bố cục mặc định">Đặt lại</button>
-    <span class="mc-note">Widget TradingView miễn phí · thanh vẽ, chỉ báo, khung thời gian đầy đủ · giá widget có thể trễ ~15 phút</span>
+    <span class="mc-allmode">Tất cả: <button class="pw-btn" type="button" id="mc-all-rt">Real-time</button><button class="pw-btn" type="button" id="mc-all-tv">TradingView</button></span>
+    <span class="mc-note"><b>Real-time</b>: nến Lightweight Charts, giá đẩy trực tiếp Finnhub (IEX) · <b>TradingView</b>: widget đầy đủ thanh vẽ/chỉ báo, giá có thể trễ ~15 phút</span>
   </div>
   <div class="mc-grid" id="mc-grid" data-layout="4"></div>
 </div>
+<script src="https://unpkg.com/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"></script>
+<script>window.LightweightCharts||document.write('<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@5.0.9/dist/lightweight-charts.standalone.production.js"><\/script>')</script>
+<script>window.LightweightCharts||document.write('<script src="/vendor/lightweight-charts.standalone.production.js"><\/script>')</script>
 <script src="/js/common.js"></script>
 <script src="/js/autocomplete.js"></script>
+<script src="/js/rtchart.js"></script>
 <script src="/js/multichart.js"></script>
 </body></html>
