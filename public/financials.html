@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tài chính – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
+<link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="pw-page" id="root">
+<div class="pw-eyebrow">Nghiên cứu</div><h1>Dữ Liệu Tài Chính Nhiều Năm</h1>
+<p class="sub">Doanh thu, lợi nhuận, biên lợi nhuận, dòng tiền, bảng cân đối theo năm tài chính (10-K) tới 20 năm – từ SEC EDGAR XBRL. Chỉ có cho công ty nộp 10-K tại Mỹ (không có cho ETF/ADR).</p>
+<div class="pw-row"><input class="pw-in" id="fi-sym" value="NVDA" size="8"><button class="pw-btn primary" id="fi-go">Xem</button><span class="pw-note" id="fi-meta"></span></div>
+<div style="margin-bottom:10px"><span class="pw-badge" data-badge="/api/financials"></span></div><div class="pw-grid c2"><div class="pw-card"><h2>Doanh thu &amp; Lợi nhuận ròng</h2><canvas class="pw-cv" id="fi-c1"></canvas></div><div class="pw-card"><h2>Biên lợi nhuận (%)</h2><canvas class="pw-cv" id="fi-c2"></canvas></div>
+<div class="pw-card"><h2>Dòng tiền hoạt động &amp; FCF</h2><canvas class="pw-cv" id="fi-c3"></canvas></div><div class="pw-card"><h2>EPS pha loãng ($)</h2><canvas class="pw-cv" id="fi-c4"></canvas></div></div>
+<div class="pw-card"><div class="pw-tbl-wrap"><table class="pw-tbl" id="fi-tbl"></table></div></div>
+</div>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/financials.js"></script>
+</body></html>
