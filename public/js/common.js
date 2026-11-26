@@ -1,0 +1,221 @@
+/* Phố Wall Desk - shared UI: header, footer, theme, search, helpers */
+(function () {
+  const PW = (window.PW = {});
+  const $ = (s, r = document) => r.querySelector(s);
+  PW.$ = $; PW.$$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+  /* ---------- helpers ---------- */
+  PW.esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  PW.meta = {};
+  const FRESH = { realtime: ['Real-time', 'rt'], closed: ['Real-time · thị trường đang đóng cửa', 'closed'], delayed: ['Trễ ~15 phút', 'dl'], eod: ['Cuối ngày', 'eod'],
+    daily: ['Cuối ngày / cập nhật theo ngày', 'eod'], quarterly: ['Theo quý', 'q'], news: ['Gần real-time (RSS, trễ ~1–2 phút)', 'rt'] };
+  const fmtT = (s) => {
+    if (!s) return '—';
+    const d = new Date(s); if (isNaN(d)) return s;
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(s);
+    return dateOnly ? d.toLocaleDateString('vi-VN') : d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit', day: '2-digit', month: '2-digit' });
+  };
+  PW.paintBadges = (base) => PW.$$('[data-badge="' + base + '"]').forEach((el) => {
+    const m = PW.meta[base]; if (!m) return;
+    if (m.error) { el.className = 'pw-badge err'; el.innerHTML = '<i class="dot"></i>Lỗi nguồn: ' + PW.esc(m.error) + ' — không hiển thị dữ liệu cũ/giả'; return; }
+    const [lab, k] = FRESH[m.fresh] || [m.fresh, 'eod'];
+    const age = +m.age || 0, stale = m.stale === '1';
+    el.className = 'pw-badge ' + (stale ? 'err' : k);
+    el.innerHTML = '<i class="dot"></i>' + (stale ? '⚠ DỮ LIỆU CŨ ' + Math.round(age / 60) + ' phút (nguồn đang lỗi) · ' : '<b>' + lab + '</b> · ') +
+      PW.esc(m.source) + (m.dataTime ? ' · dữ liệu lúc ' + fmtT(m.dataTime) : '') + (m.note ? ' · ' + PW.esc(m.note) : '');
+  });
+  PW.api = async (path) => {
+    const base = path.split('?')[0];
+    const r = await fetch(path);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) { PW.meta[base] = { error: j.error || r.statusText }; PW.paintBadges(base); throw new Error(j.error || r.statusText); }
+    const h = (k) => r.headers.get(k);
+    PW.meta[base] = { source: h('X-PW-Source'), fresh: h('X-PW-Fresh'), dataTime: h('X-PW-Data-Time'), fetched: h('X-PW-Fetched'), age: h('X-PW-Age'), stale: h('X-PW-Stale'), note: decodeURIComponent(h('X-PW-Note') || '') };
+    PW.paintBadges(base);
+    return j;
+  };
+  PW.fillTv = () => PW.$$('.pw-tvb').forEach((e) => { e.outerHTML = PW.tvBadge; });
+  PW.badgeHtml = (base) => '<span class="pw-badge" data-badge="' + base + '"></span>';
+  PW.tvBadge = '<span class="pw-badge dl"><i class="dot"></i><b>Trễ ~15 phút</b> · TradingView widget miễn phí (cổ phiếu Mỹ) · tự cập nhật</span>';
+  PW.n = (v, d = 2) => (v == null || isNaN(v) ? '—' : Number(v).toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }));
+  PW.pct = (v, d = 2) => (v == null || isNaN(v) ? '—' : (v > 0 ? '+' : '') + Number(v).toFixed(d) + '%');
+  PW.cls = (v) => (v > 0 ? 'up' : v < 0 ? 'down' : '');
+  PW.big = (v) => {
+    if (v == null || isNaN(v)) return '—';
+    const a = Math.abs(v), s = v < 0 ? '-' : '';
+    if (a >= 1e12) return s + '$' + (a / 1e12).toFixed(2) + 'T';
+    if (a >= 1e9) return s + '$' + (a / 1e9).toFixed(2) + 'B';
+    if (a >= 1e6) return s + '$' + (a / 1e6).toFixed(1) + 'M';
+    if (a >= 1e3) return s + '$' + (a / 1e3).toFixed(0) + 'K';
+    return s + '$' + a.toFixed(0);
+  };
+  PW.ago = (iso) => {
+    const s = (Date.now() - new Date(iso).getTime()) / 1000;
+    if (s < 90) return 'vừa xong';
+    if (s < 3600) return Math.round(s / 60) + ' phút trước';
+    if (s < 86400) return Math.round(s / 3600) + ' giờ trước';
+    return new Date(iso).toLocaleDateString('vi-VN', { day: 'numeric', month: 'short', year: 'numeric' });
+  };
+  PW.sym = (s) => String(s || '').replace(/^\./, '');
+  PW.label = (s) => ({ '.SPX': 'S&P 500', '.IXIC': 'Nasdaq', '.DJI': 'Dow Jones', '.RUT': 'Russell 2000', '.VIX': 'VIX', '.NDX': 'Nasdaq 100' }[s] || s);
+
+  /* ---------- watchlist / positions (localStorage) ---------- */
+  const LS = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
+  PW.watch = {
+    get: () => LS('pw.watchlist', ['NVDA', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'META', 'TSLA', 'AVGO', 'MU', 'AMD']),
+    set: (a) => localStorage.setItem('pw.watchlist', JSON.stringify([...new Set(a.map((x) => x.toUpperCase()))])),
+    add(s) { const a = this.get(); a.push(s.toUpperCase()); this.set(a); },
+    remove(s) { this.set(this.get().filter((x) => x !== s.toUpperCase())); },
+    has(s) { return this.get().includes(s.toUpperCase()); },
+  };
+  PW.positions = { get: () => LS('pw.positions', []), set: (a) => localStorage.setItem('pw.positions', JSON.stringify(a)) };
+
+  /* ---------- theme ---------- */
+  const applyTheme = (t) => {
+    document.documentElement.dataset.theme = t;
+    document.documentElement.classList.toggle('dark', t === 'dark');
+    const b = $('.theme-toggle'); if (b) b.setAttribute('aria-pressed', t === 'dark');
+  };
+  applyTheme(localStorage.getItem('pw.theme') || 'light');
+
+  /* ---------- TradingView widget loader ---------- */
+  PW.tv = (el, name, config, height) => {
+    if (typeof el === 'string') el = document.getElementById(el);
+    if (!el) return;
+    const dark = document.documentElement.dataset.theme === 'dark';
+    el.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'tradingview-widget-container';
+    wrap.style.cssText = 'width:100%;height:' + (height || '100%');
+    const inner = document.createElement('div');
+    inner.className = 'tradingview-widget-container__widget';
+    inner.style.cssText = 'width:100%;height:calc(100% - 0px)';
+    wrap.appendChild(inner);
+    const s = document.createElement('script');
+    s.src = 'https://s3.tradingview.com/external-embedding/embed-widget-' + name + '.js';
+    s.async = true;
+    s.text = JSON.stringify(Object.assign({ colorTheme: dark ? 'dark' : 'light', theme: dark ? 'dark' : 'light', isTransparent: false, locale: 'en', width: '100%', height: '100%' }, config));
+    wrap.appendChild(s);
+    el.appendChild(wrap);
+  };
+
+  /* ---------- header / footer ---------- */
+  const NAV = [
+    { id: 'home', label: 'Trang Chủ', href: '/' },
+    { id: 'squawk', label: 'Tin Nóng', href: '/squawk.html', live: true },
+    { id: 'er', label: 'Lịch ER', href: '/er.html' },
+    { id: 'eran', label: 'Phân Tích ER', href: '/er-analysis.html' },
+    { id: 'congress', label: 'Giao dịch Quốc hội', href: '/congress.html' },
+    { id: 'screener', label: 'Bộ Lọc Cổ Phiếu', href: '/screener.html' },
+    { id: 'heatmap', label: 'Bản Đồ Nhiệt', href: '/heatmap.html' },
+    { id: 'internals', label: 'Market Internal', href: '/internals.html' },
+    { id: 'liquidity', label: 'Liquidity Gauge', href: '/liquidity.html' },
+    { id: 'more', label: 'Công Cụ', items: [
+      ['Tổng Quan Thị Trường', '/market.html'], ['Watchlist & Vị Thế', '/watchlist.html'], ['Tin Tức Mỹ', '/news.html'], ['Lịch Kinh Tế', '/calendar.html'],
+      ['GEX & Dynamic Hedging', '/gex.html'], ['Options Flow', '/flow.html'], ['Dòng Tiền Cá Mập (13F)', '/13f.html'],
+      ['RRG – Vòng Quay Ngành', '/rrg.html'], ['Dữ Liệu Tài Chính 20 Năm', '/financials.html']] },
+  ];
+  const chev = '<svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none"><path d="M2.5 4.5L6 8l3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  const searchSvg = '<svg class="search-icon" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
+  const mark = '<svg viewBox="0 0 24 24" class="brand-mark" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17l5-6 4 3 8-9"/><path d="M15 5h5v5"/></svg>';
+
+  function header(active) {
+    const menus = NAV.map((m) => m.items
+      ? `<div class="nav-menu" data-nav-menu="${m.id}"><button class="nav-trigger ${m.id === active ? 'active' : ''}" aria-expanded="false" aria-haspopup="true"><span class="nav-trigger-label">${m.label}</span>${chev}</button>
+          <div class="panel" hidden>${m.items.map(([l, h]) => `<a class="panel-item" href="${h}"><span class="panel-item-label">${l}</span></a>`).join('')}</div></div>`
+      : `<div class="nav-menu${m.id==='home'?' nav-home':''}"><a class="nav-trigger ${m.id === active ? 'active' : ''}" href="${m.href}" style="text-decoration:none"><span class="nav-trigger-label">${m.live ? '<span class="sq-dot" style="display:inline-block;margin-right:6px"></span>' : ''}${m.label}</span></a></div>`).join('');
+    const sheet = NAV.map((m) => m.items
+      ? `<div class="pw-sheet-sec"><div class="pw-sheet-h">${m.label}</div>${m.items.map(([l, h]) => `<a href="${h}">${l}</a>`).join('')}</div>`
+      : `<div class="pw-sheet-sec"><a class="pw-sheet-h" href="${m.href}">${m.label}</a></div>`).join('');
+    return `<header class="navbar"><div class="navbar-inner">
+      <div class="brand"><a class="brand-btn" href="/" aria-label="Trang Chủ" style="text-decoration:none;color:inherit">${mark}<span class="brand-text brand-text--full">PHỐ WALL DESK</span><span class="brand-text brand-text--medium">Phố Wall Desk</span><span class="brand-text brand-text--short">PWD</span></a></div>
+      <nav class="nav-desktop" aria-label="Menu">${menus}
+        <div class="nav-search"><div class="search-container"><div class="search-box-trigger" id="pw-search-open" title="Tìm mã (Ctrl+K)">${searchSvg}</div></div></div></nav>
+      <div class="nav-actions"><div class="nav-actions-desktop"><div class="theme-toggle-wrapper"><button class="theme-toggle" title="Chuyển giao diện sáng/tối" aria-label="Chuyển giao diện" aria-pressed="false"><span class="toggle-track"><span class="toggle-thumb" aria-hidden="true"></span><span class="toggle-icon sun" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></span><span class="toggle-icon moon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg></span></span></button></div></div>
+        <div class="nav-actions-mobile"><div class="mobile-search"><div class="search-container"><div class="search-box-trigger pw-search-open2">${searchSvg}<span class="search-placeholder">Tìm kiếm</span></div></div></div>
+          <button class="icon-btn burger" aria-label="Mở menu" aria-expanded="false"><span class="burger-line"></span><span class="burger-line"></span></button></div></div>
+    </div></header><div class="pw-sheet" id="pw-sheet" hidden>${sheet}<button class="pw-sheet-theme" type="button">Đổi giao diện sáng / tối</button></div>`;
+  }
+  function footer() {
+    return `<footer class="footer"><div class="footer-inner pw-foot">
+      <div><strong>PHỐ WALL DESK</strong> – bảng theo dõi chứng khoán Mỹ cá nhân, chạy local, dùng nguồn dữ liệu công khai miễn phí.</div>
+      <div class="pw-foot-small">Giá: CNBC (public quote service) · Biểu đồ/heatmap/lịch: TradingView widgets · Tin: CNBC, MarketWatch, Seeking Alpha, Google News · Options/Lịch báo cáo: Nasdaq · 13F, BCTC: SEC EDGAR · Quốc hội: House Clerk.
+      Dữ liệu có thể trễ và chỉ mang tính tham khảo, không phải lời khuyên đầu tư.</div></div></footer>`;
+  }
+
+  PW.init = (active) => {
+    document.body.insertAdjacentHTML('afterbegin', '<div id="pw-hdr"></div>');
+    $('#pw-hdr').outerHTML = header(active);
+    document.body.insertAdjacentHTML('beforeend', footer());
+    applyTheme(document.documentElement.dataset.theme || 'light');
+    PW.fillTv();
+    // dropdowns
+    PW.$$('.nav-menu').forEach((m) => {
+      const btn = $('.nav-trigger', m), panel = $('.panel', m);
+      if (!panel) return;
+      const open = (v) => { panel.hidden = !v; btn.classList.toggle('open', v); btn.setAttribute('aria-expanded', v); };
+      m.addEventListener('mouseenter', () => open(true));
+      m.addEventListener('mouseleave', () => open(false));
+      btn.addEventListener('click', (e) => { e.preventDefault(); open(panel.hidden); });
+    });
+    $('.theme-toggle').addEventListener('click', toggleTheme);
+    $('.pw-sheet-theme').addEventListener('click', toggleTheme);
+    const burger = $('.burger'), sheet = $('#pw-sheet');
+    burger.addEventListener('click', () => { sheet.hidden = !sheet.hidden; burger.setAttribute('aria-expanded', !sheet.hidden); });
+    // search
+    const openS = () => PW.openSearch();
+    $('#pw-search-open').addEventListener('click', openS);
+    $('.pw-search-open2').addEventListener('click', openS);
+    document.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openS(); } });
+  };
+  function toggleTheme() {
+    const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('pw.theme', t); applyTheme(t);
+    document.dispatchEvent(new CustomEvent('pw:theme', { detail: t }));
+    // reload TradingView widgets for the new theme
+    if (PW.rerender) PW.rerender();
+  }
+
+  /* ---------- symbol search modal ---------- */
+  PW.openSearch = (onPick) => {
+    let m = $('#pw-search-modal');
+    if (!m) {
+      document.body.insertAdjacentHTML('beforeend', `<div id="pw-search-modal" class="pw-modal" hidden><div class="pw-modal-box">
+        <input id="pw-search-input" type="text" placeholder="Nhập mã hoặc tên công ty (VD: NVDA, Tesla, SPY)…" autocomplete="off"><div id="pw-search-res"></div></div></div>`);
+      m = $('#pw-search-modal');
+      m.addEventListener('click', (e) => { if (e.target === m) m.hidden = true; });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') m.hidden = true; });
+      let t;
+      $('#pw-search-input').addEventListener('input', (e) => {
+        clearTimeout(t); const q = e.target.value.trim();
+        if (!q) { $('#pw-search-res').innerHTML = ''; return; }
+        t = setTimeout(async () => {
+          try {
+            const r = await PW.api('/api/search?q=' + encodeURIComponent(q));
+            $('#pw-search-res').innerHTML = r.map((x) => `<a href="#" data-s="${PW.esc(x.symbol)}"><b>${PW.esc(x.symbol)}</b><span>${PW.esc(x.name)}</span><em>${PW.esc(x.exchange || '')}</em></a>`).join('') || '<div class="pw-empty">Không tìm thấy</div>';
+          } catch (e) { $('#pw-search-res').innerHTML = '<div class="pw-empty">Lỗi tìm kiếm</div>'; }
+        }, 200);
+      });
+      $('#pw-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const a = $('#pw-search-res a'); if (a) a.click(); else if (e.target.value.trim()) pick(e.target.value.trim().toUpperCase()); } });
+      $('#pw-search-res').addEventListener('click', (e) => { const a = e.target.closest('a'); if (a) { e.preventDefault(); pick(a.dataset.s); } });
+    }
+    PW._pick = onPick;
+    function pick(s) { m.hidden = true; if (PW._pick) PW._pick(s); else location.href = '/stock.html?symbol=' + encodeURIComponent(s); }
+    m.hidden = false; $('#pw-search-input').value = ''; $('#pw-search-res').innerHTML = ''; setTimeout(() => $('#pw-search-input').focus(), 30);
+  };
+
+  /* ---------- quote cell helpers ---------- */
+  PW.quoteMap = async (syms) => PW.api('/api/quotes?symbols=' + encodeURIComponent(syms.join(',')));
+  PW.q = (map, s) => { const k = s.startsWith('.') ? s : s.replace('-', '.'); return map[s] || map[k] || map[s.toUpperCase()] || null; };
+})();
+
+/* lazily fetch og:image for news items that came without a picture */
+PW.fillImages = (root) => {
+  PW.$$('[data-og]', root).forEach(async (el) => {
+    const url = el.dataset.og; el.removeAttribute('data-og');
+    try {
+      const r = await PW.api('/api/og?url=' + encodeURIComponent(url));
+      if (r.image) { el.classList.remove('no-img'); el.textContent = ''; el.innerHTML = '<img src="' + PW.esc(r.image) + '" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:cover">'; }
+    } catch (e) {}
+  });
+};
