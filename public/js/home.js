@@ -85,8 +85,7 @@ document.getElementById('sq-audio').addEventListener('click', (e) => {
 });
 
 function widgets() {
-  const symbols = [['FOREXCOM:SPXUSD', 'S&P 500'], ['NASDAQ:NDX', 'Nasdaq 100'], ['FOREXCOM:DJI', 'Dow 30'], ['CBOE:VIX', 'VIX'], ['TVC:US10Y', 'US 10Y'], ['TVC:DXY', 'DXY'], ['OANDA:XAUUSD', 'Gold'], ['TVC:USOIL', 'Oil'], ['BITSTAMP:BTCUSD', 'Bitcoin'], ['NASDAQ:NVDA', 'NVDA'], ['NASDAQ:AAPL', 'AAPL'], ['NASDAQ:TSLA', 'TSLA']].map(([proName, description]) => ({ proName, title: description }));
-  PW.tv('ticker_tape_widget', 'ticker-tape', { symbols, showSymbolLogo: true, displayMode: 'adaptive', height: 60 }, '60px');
+  // Ticker tape is our own (PW.mountTape in common.js) — TradingView free embeds error on VIX / US10Y / DXY.
   PW.tv('heatmap', 'stock-heatmap', { exchanges: [], dataSource: 'SPX500', grouping: 'sector', blockSize: 'market_cap_basic', blockColor: 'change', hasTopBar: true, isDataSetEnabled: false, isZoomEnabled: true, hasSymbolTooltip: true });
   PW.tv('movers', 'hotlists', { exchange: 'US', showChart: true, showSymbolLogo: true, largeChartUrl: '' });
 }

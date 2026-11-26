@@ -134,3 +134,25 @@ canvas.pw-cv{width:100%;display:block}
 .lv-tile{display:inline-flex;gap:8px;align-items:baseline;padding:5px 10px;border:1px solid var(--border-color);border-radius:6px;font-size:13px;text-decoration:none;color:inherit;font-variant-numeric:tabular-nums}
 .lv-tile .s{font-weight:700}.lv-tile .x{font-size:10px;font-style:normal;opacity:.6;text-transform:uppercase}
 .pw-badge[hidden]{display:none}
+
+/* Own scrolling ticker (replaces TradingView ticker-tape widget) */
+.ticker-tape-section{background:var(--bg-color);overflow:hidden}
+#ticker_tape_widget.pw-tape,
+.ticker-tape-container.pw-tape,
+.ticker-tape-section .pw-tape{height:46px!important;overflow:hidden;position:relative;border-bottom:1px solid var(--border-color);background:var(--bg-color)}
+.pw-tape::before,.pw-tape::after{content:"";position:absolute;top:0;bottom:0;width:12px;z-index:2;pointer-events:none}
+.pw-tape::before{left:0;background:linear-gradient(90deg,var(--bg-color),transparent)}
+.pw-tape::after{right:0;background:linear-gradient(270deg,var(--bg-color),transparent)}
+.pw-tape-track{display:flex;width:max-content;height:100%;animation:pw-tape-scroll 60s linear infinite}
+.pw-tape-seq{display:flex;align-items:stretch;height:100%;flex:none}
+.pw-tape-item{display:inline-flex;align-items:baseline;gap:8px;padding:0 16px;height:100%;text-decoration:none;color:inherit;white-space:nowrap;border-right:1px solid var(--border-lighter);font-variant-numeric:tabular-nums;font-size:13px}
+.pw-tape-item .nm{font-weight:700;letter-spacing:.02em;color:var(--text-secondary);font-size:11.5px;text-transform:uppercase}
+.pw-tape-item .px{font-weight:600}
+.pw-tape-item .ch{font-size:12px}
+.pw-tape-item:hover{background:var(--hover-bg)}
+.pw-tape-empty{display:flex;align-items:center;height:100%;padding:0 16px;color:var(--text-tertiary);font-size:13px}
+@keyframes pw-tape-scroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+@media (hover:hover) and (pointer:fine){.pw-tape:hover .pw-tape-track{animation-play-state:paused}}
+@media (prefers-reduced-motion:reduce){.pw-tape-track{animation:none!important;overflow-x:auto;max-width:100%}.pw-tape::before,.pw-tape::after{display:none}}
+@media (width<=768px){#ticker_tape_widget.pw-tape,.ticker-tape-container.pw-tape,.ticker-tape-section .pw-tape{height:44px!important}.pw-tape-item{padding:0 12px;font-size:12.5px}.pw-tape-item .nm{font-size:11px}}
+

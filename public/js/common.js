@@ -99,6 +99,29 @@
     el.appendChild(wrap);
   };
 
+  /* Free TradingView embeds reject some index/yield/FX symbols (red '!').
+     undefined = regular stock (caller adds exchange prefix);
+     string = a symbol known to render; null = do not embed. */
+  PW.tvSafe = (sym) => {
+    const s = String(sym || '').trim().toUpperCase();
+    const map = {
+      '.SPX': 'FOREXCOM:SPXUSD', SPX: 'FOREXCOM:SPXUSD',
+      '.NDX': 'NASDAQ:NDX', NDX: 'NASDAQ:NDX',
+      '.IXIC': 'NASDAQ:NDX', IXIC: 'NASDAQ:NDX',
+      '.DJI': 'FOREXCOM:DJI', DJI: 'FOREXCOM:DJI',
+      '.RUT': 'AMEX:IWM', RUT: 'AMEX:IWM',
+      '.VIX': null, VIX: null,
+      US10Y: null, US2Y: null, US30Y: null, '.DXY': null, DXY: null,
+      'FUT:ES': 'AMEX:SPY', 'FUT:NQ': 'NASDAQ:QQQ', 'FUT:YM': 'AMEX:DIA', 'FUT:RTY': 'AMEX:IWM',
+      '@GC.1': 'OANDA:XAUUSD', '@SI.1': 'OANDA:XAGUSD',
+      '@CL.1': 'AMEX:USO', '@NG.1': 'AMEX:UNG',
+      'BTC.CM=': 'BITSTAMP:BTCUSD',
+    };
+    if (Object.prototype.hasOwnProperty.call(map, s)) return map[s];
+    if (s.startsWith('FUT:') || s.startsWith('@') || s.includes('=')) return null;
+    return undefined;
+  };
+
   /* ---------- header / footer ---------- */
   const NAV = [
     { id: 'home', label: 'Trang Chủ', href: '/' },
@@ -150,6 +173,7 @@
     document.body.insertAdjacentHTML('beforeend', footer());
     applyTheme(document.documentElement.dataset.theme || 'light');
     PW.fillTv();
+    if ($('#ticker_tape_widget')) PW.mountTape($('#ticker_tape_widget'));
     // dropdowns
     PW.$$('.nav-menu').forEach((m) => {
       const btn = $('.nav-trigger', m), panel = $('.panel', m);
@@ -312,6 +336,89 @@ PW.fillImages = (root) => {
   });
 };
 
+
+
+/* Scrolling market ticker built from /api/quotes (CNBC), with Finnhub SSE overlay on US stocks. */
+PW.TAPE = [
+  { s: '.SPX', l: 'S&P 500', href: '/stock.html?symbol=.SPX', title: 'S&P 500 · CNBC, real-time trong giờ giao dịch' },
+  { s: '.NDX', l: 'Nasdaq 100', href: '/stock.html?symbol=.NDX', title: 'Nasdaq 100 · CNBC, real-time trong giờ giao dịch' },
+  { s: '.DJI', l: 'Dow 30', href: '/stock.html?symbol=.DJI', title: 'Dow Jones · CNBC, real-time trong giờ giao dịch' },
+  { s: '.RUT', l: 'Russell 2000', href: '/stock.html?symbol=.RUT', title: 'Russell 2000 · CNBC, real-time trong giờ giao dịch' },
+  { s: '.VIX', l: 'VIX', href: '/stock.html?symbol=.VIX', title: 'Chỉ số biến động VIX · CNBC' },
+  { s: 'US10Y', l: 'US 10Y', href: '/stock.html?symbol=US10Y', title: 'Lợi suất trái phiếu Mỹ 10 năm · CNBC', yield: 1 },
+  { s: '.DXY', l: 'DXY', href: '/stock.html?symbol=.DXY', title: 'Chỉ số USD · CNBC' },
+  { s: 'FUT:ES', l: 'ES', href: '/stock.html?symbol=FUT:ES', title: 'Hợp đồng tương lai S&P 500 (ES) · CNBC, trễ ~10 phút' },
+  { s: 'FUT:NQ', l: 'NQ', href: '/stock.html?symbol=FUT:NQ', title: 'Hợp đồng tương lai Nasdaq 100 (NQ) · CNBC, trễ ~10 phút' },
+  { s: '@CL.1', l: 'Oil', href: '/stock.html?symbol=@CL.1', title: 'Dầu WTI · CNBC' },
+  { s: '@GC.1', l: 'Gold', href: '/stock.html?symbol=@GC.1', title: 'Vàng COMEX · CNBC' },
+  { s: 'BTC.CM=', l: 'Bitcoin', href: '/stock.html?symbol=BTC.CM=', title: 'Bitcoin/USD · CNBC' },
+  { s: 'NVDA', l: 'NVDA', href: '/stock.html?symbol=NVDA', title: 'NVDA · CNBC, phủ Finnhub khi có key', live: 'NVDA' },
+  { s: 'AAPL', l: 'AAPL', href: '/stock.html?symbol=AAPL', title: 'AAPL · CNBC, phủ Finnhub khi có key', live: 'AAPL' },
+  { s: 'TSLA', l: 'TSLA', href: '/stock.html?symbol=TSLA', title: 'TSLA · CNBC, phủ Finnhub khi có key', live: 'TSLA' },
+];
+PW.tapeDec = (it, last) => {
+  if (it.yield) return 3;
+  if (it.s === '.DXY') return 3;
+  if (last != null && last < 20) return 3;
+  return 2;
+};
+PW.mountTape = (el) => {
+  if (typeof el === 'string') el = document.getElementById(el.replace(/^#/, ''));
+  if (!el || el.dataset.tapeOn) return;
+  el.dataset.tapeOn = '1';
+  el.classList.add('pw-tape');
+  el.style.height = '';
+  el.title = 'Giá CNBC (real-time trong giờ giao dịch). Cổ phiếu được phủ thêm Finnhub khi đã gắn key. Futures trễ ~10 phút.';
+  const items = PW.TAPE;
+  const liveSyms = items.filter((i) => i.live).map((i) => i.live);
+  const qOf = (map, s) => PW.q(map, s) || map[s] || null;
+  const fmtPx = (it, q) => {
+    const t = PW.n(q.last, PW.tapeDec(it, q.last));
+    return it.yield ? t + '%' : t;
+  };
+  const tile = (it, q) => {
+    const live = it.live || '';
+    const lv = live ? ' data-lv="' + live + '" data-lv-any data-pc="' + (q.prevClose ?? '') + '"' : '';
+    return '<a class="pw-tape-item" href="' + it.href + '" data-tape="' + PW.esc(it.s) + '"' + (it.title ? ' title="' + PW.esc(it.title) + '"' : '') + '>' +
+      '<span class="nm">' + PW.esc(it.l) + '</span>' +
+      '<span class="px"' + lv + (live ? ' data-lf="last"' : '') + '>' + fmtPx(it, q) + '</span>' +
+      '<span class="ch ' + PW.cls(q.changePct) + '"' + lv + (live ? ' data-lf="pct"' : '') + '>' + PW.pct(q.changePct) + '</span></a>';
+  };
+  const paint = (map) => {
+    const ready = items.filter((it) => { const q = qOf(map, it.s); return q && q.last != null; });
+    if (!ready.length) {
+      if (!el.querySelector('.pw-tape-item')) el.innerHTML = '<div class="pw-tape-empty">Không tải được bảng giá</div>';
+      return;
+    }
+    const track = el.querySelector('.pw-tape-track');
+    if (track && track.querySelectorAll('.pw-tape-seq').length === 2) {
+      ready.forEach((it) => {
+        const q = qOf(map, it.s);
+        if (it.live && PW.live && PW.live.on && PW.live.last[it.live] != null) return;
+        el.querySelectorAll('[data-tape="' + it.s.replace(/"/g, '') + '"]').forEach((a) => {
+          const px = a.querySelector('.px'); const ch = a.querySelector('.ch'); if (!px || !ch) return;
+          const nPx = fmtPx(it, q); const nCh = PW.pct(q.changePct);
+          if (px.textContent === nPx && ch.textContent === nCh) return;
+          const prev = parseFloat(String(px.textContent).replace(/[%]/g, '').replace(/,/g, ''));
+          const dir = (q.last > prev) ? 1 : (q.last < prev) ? -1 : 0;
+          px.textContent = nPx; ch.textContent = nCh;
+          ch.className = 'ch ' + PW.cls(q.changePct);
+          if (dir) { px.classList.remove('lv-up', 'lv-down'); void px.offsetWidth; px.classList.add(dir > 0 ? 'lv-up' : 'lv-down'); }
+        });
+      });
+      return;
+    }
+    const seq = '<div class="pw-tape-seq">' + ready.map((it) => tile(it, qOf(map, it.s))).join('') + '</div>';
+    el.innerHTML = '<div class="pw-tape-track" style="animation-duration:' + Math.max(40, ready.length * 4) + 's">' + seq + seq + '</div>';
+  };
+  const load = async () => {
+    try { paint(await PW.quoteMap(items.map((i) => i.s))); if (liveSyms.length) PW.liveWatch(liveSyms); }
+    catch (e) { if (!el.querySelector('.pw-tape-item')) el.innerHTML = '<div class="pw-tape-empty">Không tải được bảng giá</div>'; }
+  };
+  el.innerHTML = '<div class="pw-tape-empty">Đang tải bảng giá…</div>';
+  load();
+  setInterval(load, 15000);
+};
 
 /* Instant ticker autocomplete on every page (separate from live-price code). */
 (function () {
