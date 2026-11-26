@@ -207,6 +207,75 @@
   /* ---------- quote cell helpers ---------- */
   PW.quoteMap = async (syms) => PW.api('/api/quotes?symbols=' + encodeURIComponent(syms.join(',')));
   PW.q = (map, s) => { const k = s.startsWith('.') ? s : s.replace('-', '.'); return map[s] || map[k] || map[s.toUpperCase()] || null; };
+
+  /* ---------- live prices: Server-Sent Events fed by Finnhub websocket (optional; silent fallback to polling) ---------- */
+  PW.live = { es: null, syms: new Set(), last: {}, off: false, on: false, strip: null };
+  const SYM_RE = /^[A-Z]{1,5}(\.[A-Z])?$/;
+  PW.liveWatch = (list) => {
+    if (PW.live.off || !window.EventSource) return;
+    let changed = false;
+    (list || []).forEach((s) => { s = String(s).toUpperCase(); if (SYM_RE.test(s) && !PW.live.syms.has(s)) { PW.live.syms.add(s); changed = true; } });
+    if (!changed && PW.live.es) return;
+    clearTimeout(PW.live.t); PW.live.t = setTimeout(openLive, 500);
+  };
+  PW.liveStrip = (el, syms) => { PW.live.strip = { el, syms }; PW.liveWatch(syms); };
+  function openLive() {
+    if (PW.live.off) return;
+    if (PW.live.es) PW.live.es.close();
+    let es;
+    try { es = PW.live.es = new EventSource('/api/live/stream?symbols=' + [...PW.live.syms].slice(0, 40).join(',')); } catch (e) { return; }
+    es.addEventListener('snapshot', (e) => { try { const d = JSON.parse(e.data); if (d.enabled === false) { PW.live.off = true; es.close(); liveBadge(false); return; } applyLive(d); } catch (x) {} });
+    es.addEventListener('tick', (e) => { try { applyLive(JSON.parse(e.data)); } catch (x) {} });
+    es.onerror = () => liveBadge(false);   // EventSource reconnects by itself; polling keeps working meanwhile
+  }
+  function liveBadge(on, session) {
+    PW.live.on = on;
+    const home = !!document.getElementById('live-strip');   // home page shows the badge inside its live strip only
+    PW.$$(home ? '#live-strip-badge' : '[data-badge="/api/quotes"]').forEach((el) => {
+      let b = el.id === 'live-strip-badge' ? el : (el.nextElementSibling && el.nextElementSibling.classList.contains('pw-live-badge') ? el.nextElementSibling : null);
+      if (!on) { if (b) b.hidden = true; return; }
+      if (!b) { b = document.createElement('span'); b.className = 'pw-badge rt pw-live-badge'; el.after(b); }
+      b.hidden = false;
+      b.innerHTML = '<i class="dot"></i><b>Real-time · Finnhub (IEX)</b>' + (session === false ? ' · thị trường đang đóng cửa, chờ giao dịch mới' : ' · giá đẩy trực tiếp');
+    });
+  }
+  function flash(el, dir) { if (!dir) return; el.classList.remove('lv-up', 'lv-down'); void el.offsetWidth; el.classList.add(dir > 0 ? 'lv-up' : 'lv-down'); }
+  function setCls(el, v) { el.classList.remove('up', 'down'); const c = PW.cls(v); if (c) el.classList.add(c); }
+  function tile(sym) {
+    const st = PW.live.strip; if (!st || !st.syms.includes(sym)) return;
+    let t = st.el.querySelector('[data-tile="' + sym + '"]');
+    if (!t) {
+      t = document.createElement('a'); t.className = 'lv-tile'; t.dataset.tile = sym; t.href = '/stock.html?symbol=' + sym;
+      t.innerHTML = '<b class="s">' + sym + '</b><span class="p" data-lv="' + sym + '" data-lv-any data-lf="last">—</span><span class="c" data-lv="' + sym + '" data-lv-any data-lf="pct">—</span><em class="x" hidden>ext</em>';
+      const order = st.syms.indexOf(sym); let ref = null;
+      st.el.querySelectorAll('.lv-tile').forEach((o) => { if (!ref && st.syms.indexOf(o.dataset.tile) > order) ref = o; });
+      st.el.insertBefore(t, ref); st.el.hidden = false;
+    }
+    return t;
+  }
+  function applyLive(d) {
+    if (d.state === 'live' || d.state === 'connecting') liveBadge(d.state === 'live', d.session);
+    const items = d.items || {};
+    for (const sym of Object.keys(items)) {
+      const it = items[sym]; tile(sym);
+      const prev = PW.live.last[sym]; PW.live.last[sym] = it.p;
+      const cells = PW.$$('[data-lv="' + sym + '"]'); if (!cells.length) continue;
+      const ext = it.reg === false;
+      const lastCell = cells.find((c) => c.dataset.lf === 'last' && c.dataset.pc);
+      const pc = lastCell ? +lastCell.dataset.pc : it.pc;
+      const chg = pc ? it.p - pc : it.chg, pct = pc ? (it.p / pc - 1) * 100 : it.pct;
+      const dir = prev != null ? Math.sign(it.p - prev) : 0;
+      cells.forEach((c) => {
+        if (it.src === 'rest' && !c.hasAttribute('data-lv-any')) return;   // seed value only; tables keep CNBC numbers
+        if (ext && !c.hasAttribute('data-lv-any')) return;                  // extended-hours trades never overwrite regular-session cells
+        const f = c.dataset.lf;
+        if (f === 'last') { c.textContent = PW.n(it.p); flash(c, dir); }
+        else if (f === 'chg' && chg != null) { c.textContent = (chg > 0 ? '+' : '') + PW.n(chg); setCls(c, chg); }
+        else if (f === 'pct' && pct != null) { c.textContent = PW.pct(pct); setCls(c, pct); }
+      });
+      const t = PW.live.strip && PW.live.strip.el.querySelector('[data-tile="' + sym + '"] .x'); if (t) t.hidden = !ext;
+    }
+  }
 })();
 
 /* lazily fetch og:image for news items that came without a picture */

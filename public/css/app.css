@@ -124,3 +124,13 @@ canvas.pw-cv{width:100%;display:block}
 .sum-list{margin:0;padding-left:18px;line-height:1.7;font-size:15px}
 .sum-list li{margin-bottom:6px}
 .pr-pt{border-left:3px solid var(--accent-color);padding:6px 12px;margin:8px 0;font-size:14px;color:var(--text-secondary);line-height:1.5}
+
+/* live prices (Finnhub SSE) */
+@keyframes lv-up{0%{background:rgba(22,163,74,.35)}100%{background:transparent}}
+@keyframes lv-down{0%{background:rgba(220,38,38,.35)}100%{background:transparent}}
+.lv-up{animation:lv-up .9s ease-out}.lv-down{animation:lv-down .9s ease-out}
+.live-strip{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin:8px 0 14px}
+.live-strip[hidden],.pw-live-badge[hidden]{display:none}
+.lv-tile{display:inline-flex;gap:8px;align-items:baseline;padding:5px 10px;border:1px solid var(--border-color);border-radius:6px;font-size:13px;text-decoration:none;color:inherit;font-variant-numeric:tabular-nums}
+.lv-tile .s{font-weight:700}.lv-tile .x{font-size:10px;font-style:normal;opacity:.6;text-transform:uppercase}
+.pw-badge[hidden]{display:none}

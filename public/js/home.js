@@ -61,8 +61,9 @@ async function loadQuotes() {
     }).join('');
     document.getElementById('wl-mini').innerHTML = wl.map((s) => {
       const q = PW.q(m, s); if (!q) return `<tr><td><a href="/stock.html?symbol=${s}">${s}</a></td><td colspan="2">—</td></tr>`;
-      return `<tr><td><a href="/stock.html?symbol=${s}">${s}</a></td><td>${PW.n(q.last)}</td><td class="${PW.cls(q.changePct)}">${PW.pct(q.changePct)}</td></tr>`;
+      return `<tr><td><a href="/stock.html?symbol=${s}">${s}</a></td><td data-lv="${s}" data-lf="last" data-pc="${q.prevClose ?? ''}">${PW.n(q.last)}</td><td class="${PW.cls(q.changePct)}" data-lv="${s}" data-lf="pct">${PW.pct(q.changePct)}</td></tr>`;
     }).join('');
+    PW.liveWatch(wl);
   } catch (e) { document.getElementById('idx-strip').innerHTML = `<div class="pw-err">Lỗi giá: ${esc(e.message)}</div>`; }
 }
 
@@ -91,4 +92,5 @@ function widgets() {
 }
 PW.rerender = widgets;
 widgets(); loadNews(); loadQuotes(); loadSquawk();
+PW.liveStrip(document.getElementById('live-strip'), ['SPY', 'QQQ', 'DIA', 'IWM', 'NVDA', 'AAPL', 'MSFT', 'GOOGL', 'AMZN', 'META', 'TSLA']);
 setInterval(loadQuotes, 15000); setInterval(loadSquawk, 60000); setInterval(loadNews, 300000);
