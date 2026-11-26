@@ -110,8 +110,9 @@
     { id: 'heatmap', label: 'Bản Đồ Nhiệt', href: '/heatmap.html' },
     { id: 'internals', label: 'Market Internal', href: '/internals.html' },
     { id: 'liquidity', label: 'Liquidity Gauge', href: '/liquidity.html' },
+    { id: 'charts', label: 'Đa Biểu Đồ', href: '/charts.html' },
     { id: 'more', label: 'Công Cụ', items: [
-      ['Tổng Quan Thị Trường', '/market.html'], ['Watchlist & Vị Thế', '/watchlist.html'], ['Tin Tức Mỹ', '/news.html'], ['Lịch Kinh Tế', '/calendar.html'],
+      ['Đa Biểu Đồ', '/charts.html'], ['Tổng Quan Thị Trường', '/market.html'], ['Watchlist & Vị Thế', '/watchlist.html'], ['Tin Tức Mỹ', '/news.html'], ['Lịch Kinh Tế', '/calendar.html'],
       ['GEX & Dynamic Hedging', '/gex.html'], ['Options Flow', '/flow.html'], ['Dòng Tiền Cá Mập (13F)', '/13f.html'],
       ['RRG – Vòng Quay Ngành', '/rrg.html'], ['Dữ Liệu Tài Chính 20 Năm', '/financials.html']] },
   ];
@@ -186,17 +187,35 @@
       m.addEventListener('click', (e) => { if (e.target === m) m.hidden = true; });
       document.addEventListener('keydown', (e) => { if (e.key === 'Escape') m.hidden = true; });
       let t;
+      const paintAc = (r) => {
+        $('#pw-search-res').innerHTML = (r || []).map((x, i) => `<a href="#" data-s="${PW.esc(x.symbol)}" class="${i === 0 ? 'is-on' : ''}"><b>${PW.esc(x.symbol)}</b><span>${PW.esc(x.name)}</span><em>${PW.esc(x.exchange || '')}</em></a>`).join('') || '<div class="pw-empty">Không tìm thấy</div>';
+      };
+      const runAc = async (q) => {
+        try {
+          if (PW.ac && PW.ac.loaded && PW.ac.list && PW.ac.list.length) { paintAc(PW.ac.filter(q)); return; }
+          if (PW.ac && PW.ac.load) { await PW.ac.load(); if (PW.ac.list && PW.ac.list.length) { paintAc(PW.ac.filter(q)); return; } }
+          paintAc(await PW.api('/api/search?q=' + encodeURIComponent(q)));
+        } catch (e) { $('#pw-search-res').innerHTML = '<div class="pw-empty">Lỗi tìm kiếm</div>'; }
+      };
       $('#pw-search-input').addEventListener('input', (e) => {
         clearTimeout(t); const q = e.target.value.trim();
         if (!q) { $('#pw-search-res').innerHTML = ''; return; }
-        t = setTimeout(async () => {
-          try {
-            const r = await PW.api('/api/search?q=' + encodeURIComponent(q));
-            $('#pw-search-res').innerHTML = r.map((x) => `<a href="#" data-s="${PW.esc(x.symbol)}"><b>${PW.esc(x.symbol)}</b><span>${PW.esc(x.name)}</span><em>${PW.esc(x.exchange || '')}</em></a>`).join('') || '<div class="pw-empty">Không tìm thấy</div>';
-          } catch (e) { $('#pw-search-res').innerHTML = '<div class="pw-empty">Lỗi tìm kiếm</div>'; }
-        }, 200);
+        t = setTimeout(() => runAc(q), 100);
       });
-      $('#pw-search-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { const a = $('#pw-search-res a'); if (a) a.click(); else if (e.target.value.trim()) pick(e.target.value.trim().toUpperCase()); } });
+      $('#pw-search-input').addEventListener('keydown', (e) => {
+        const items = [...document.querySelectorAll('#pw-search-res a')];
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault(); if (!items.length) return;
+          const cur = items.findIndex((a) => a.classList.contains('is-on'));
+          const next = e.key === 'ArrowDown' ? (cur + 1) % items.length : (cur <= 0 ? items.length - 1 : cur - 1);
+          items.forEach((a, i) => a.classList.toggle('is-on', i === next));
+          items[next].scrollIntoView({ block: 'nearest' });
+        } else if (e.key === 'Enter') {
+          const a = $('#pw-search-res a.is-on') || $('#pw-search-res a');
+          if (a) { e.preventDefault(); a.click(); }
+          else if (e.target.value.trim()) pick(e.target.value.trim().toUpperCase());
+        }
+      });
       $('#pw-search-res').addEventListener('click', (e) => { const a = e.target.closest('a'); if (a) { e.preventDefault(); pick(a.dataset.s); } });
     }
     PW._pick = onPick;
@@ -288,3 +307,13 @@ PW.fillImages = (root) => {
     } catch (e) {}
   });
 };
+
+
+/* Instant ticker autocomplete on every page (separate from live-price code). */
+(function () {
+  if (window.PW && PW.ac) return;
+  if (document.querySelector('script[src*="autocomplete.js"]')) return;
+  var s = document.createElement('script');
+  s.src = '/js/autocomplete.js';
+  document.head.appendChild(s);
+})();

@@ -495,6 +495,297 @@ def sec_tickers():
         return {v['ticker'].upper(): (v['cik_str'], v['title']) for v in d.values()}
     return cached('sec:tickers', 86400, go)
 
+# Full US ticker list for instant autocomplete (cached on disk + memory).
+# SEC company_tickers_exchange.json omits many ETFs, so we merge a popular
+# list and Nasdaq stock/ETF screeners when available.
+_POPULAR_SYMBOLS = [
+    ('SPY', 'SPDR S&P 500 ETF Trust', 'NYSE'),
+    ('QQQ', 'Invesco QQQ Trust', 'Nasdaq'),
+    ('DIA', 'SPDR Dow Jones Industrial Average ETF', 'NYSE'),
+    ('IWM', 'iShares Russell 2000 ETF', 'NYSE Arca'),
+    ('VOO', 'Vanguard S&P 500 ETF', 'NYSE Arca'),
+    ('VTI', 'Vanguard Total Stock Market ETF', 'NYSE Arca'),
+    ('IVV', 'iShares Core S&P 500 ETF', 'NYSE Arca'),
+    ('QQQM', 'Invesco NASDAQ 100 ETF', 'Nasdaq'),
+    ('SPYG', 'SPDR Portfolio S&P 500 Growth ETF', 'NYSE Arca'),
+    ('NVDA', 'NVIDIA Corp', 'Nasdaq'),
+    ('AAPL', 'Apple Inc.', 'Nasdaq'),
+    ('MSFT', 'Microsoft Corp', 'Nasdaq'),
+    ('GOOGL', 'Alphabet Inc. Class A', 'Nasdaq'),
+    ('GOOG', 'Alphabet Inc. Class C', 'Nasdaq'),
+    ('AMZN', 'Amazon.com Inc.', 'Nasdaq'),
+    ('META', 'Meta Platforms Inc.', 'Nasdaq'),
+    ('TSLA', 'Tesla Inc.', 'Nasdaq'),
+    ('AVGO', 'Broadcom Inc.', 'Nasdaq'),
+    ('AMD', 'Advanced Micro Devices Inc.', 'Nasdaq'),
+    ('MU', 'Micron Technology Inc.', 'Nasdaq'),
+    ('PLTR', 'Palantir Technologies Inc.', 'Nasdaq'),
+    ('NFLX', 'Netflix Inc.', 'Nasdaq'),
+    ('CRM', 'Salesforce Inc.', 'NYSE'),
+    ('ORCL', 'Oracle Corp', 'NYSE'),
+    ('INTC', 'Intel Corp', 'Nasdaq'),
+    ('SMCI', 'Super Micro Computer Inc.', 'Nasdaq'),
+    ('ARM', 'Arm Holdings plc', 'Nasdaq'),
+    ('TSM', 'Taiwan Semiconductor ADR', 'NYSE'),
+    ('ASML', 'ASML Holding NV', 'Nasdaq'),
+    ('AMAT', 'Applied Materials Inc.', 'Nasdaq'),
+    ('LRCX', 'Lam Research Corp', 'Nasdaq'),
+    ('KLAC', 'KLA Corp', 'Nasdaq'),
+    ('QCOM', 'QUALCOMM Inc.', 'Nasdaq'),
+    ('TXN', 'Texas Instruments Inc.', 'Nasdaq'),
+    ('ADI', 'Analog Devices Inc.', 'Nasdaq'),
+    ('NOW', 'ServiceNow Inc.', 'NYSE'),
+    ('ADBE', 'Adobe Inc.', 'Nasdaq'),
+    ('INTU', 'Intuit Inc.', 'Nasdaq'),
+    ('SHOP', 'Shopify Inc.', 'NYSE'),
+    ('UBER', 'Uber Technologies Inc.', 'NYSE'),
+    ('ABNB', 'Airbnb Inc.', 'Nasdaq'),
+    ('COIN', 'Coinbase Global Inc.', 'Nasdaq'),
+    ('HOOD', 'Robinhood Markets Inc.', 'Nasdaq'),
+    ('MSTR', 'Strategy Inc.', 'Nasdaq'),
+    ('APP', 'AppLovin Corp', 'Nasdaq'),
+    ('CRWD', 'CrowdStrike Holdings Inc.', 'Nasdaq'),
+    ('PANW', 'Palo Alto Networks Inc.', 'Nasdaq'),
+    ('SNOW', 'Snowflake Inc.', 'NYSE'),
+    ('NET', 'Cloudflare Inc.', 'NYSE'),
+    ('DDOG', 'Datadog Inc.', 'Nasdaq'),
+    ('JPM', 'JPMorgan Chase & Co.', 'NYSE'),
+    ('BAC', 'Bank of America Corp', 'NYSE'),
+    ('GS', 'Goldman Sachs Group Inc.', 'NYSE'),
+    ('MS', 'Morgan Stanley', 'NYSE'),
+    ('WFC', 'Wells Fargo & Co.', 'NYSE'),
+    ('V', 'Visa Inc.', 'NYSE'),
+    ('MA', 'Mastercard Inc.', 'NYSE'),
+    ('BRK.B', 'Berkshire Hathaway Inc. Class B', 'NYSE'),
+    ('BRK.A', 'Berkshire Hathaway Inc. Class A', 'NYSE'),
+    ('UNH', 'UnitedHealth Group Inc.', 'NYSE'),
+    ('JNJ', 'Johnson & Johnson', 'NYSE'),
+    ('LLY', 'Eli Lilly and Co.', 'NYSE'),
+    ('ABBV', 'AbbVie Inc.', 'NYSE'),
+    ('MRK', 'Merck & Co. Inc.', 'NYSE'),
+    ('PFE', 'Pfizer Inc.', 'NYSE'),
+    ('XOM', 'Exxon Mobil Corp', 'NYSE'),
+    ('CVX', 'Chevron Corp', 'NYSE'),
+    ('COST', 'Costco Wholesale Corp', 'Nasdaq'),
+    ('WMT', 'Walmart Inc.', 'NYSE'),
+    ('HD', 'Home Depot Inc.', 'NYSE'),
+    ('PG', 'Procter & Gamble Co.', 'NYSE'),
+    ('KO', 'Coca-Cola Co.', 'NYSE'),
+    ('PEP', 'PepsiCo Inc.', 'Nasdaq'),
+    ('DIS', 'Walt Disney Co.', 'NYSE'),
+    ('NKE', 'NIKE Inc.', 'NYSE'),
+    ('MCD', 'McDonald\'s Corp', 'NYSE'),
+    ('SBUX', 'Starbucks Corp', 'Nasdaq'),
+    ('BA', 'Boeing Co.', 'NYSE'),
+    ('CAT', 'Caterpillar Inc.', 'NYSE'),
+    ('GE', 'GE Aerospace', 'NYSE'),
+    ('RTX', 'RTX Corp', 'NYSE'),
+    ('HON', 'Honeywell International Inc.', 'Nasdaq'),
+    ('IBM', 'International Business Machines', 'NYSE'),
+    ('CSCO', 'Cisco Systems Inc.', 'Nasdaq'),
+    ('ACN', 'Accenture plc', 'NYSE'),
+    ('T', 'AT&T Inc.', 'NYSE'),
+    ('VZ', 'Verizon Communications Inc.', 'NYSE'),
+    ('CMCSA', 'Comcast Corp', 'Nasdaq'),
+    ('TMUS', 'T-Mobile US Inc.', 'Nasdaq'),
+    ('C', 'Citigroup Inc.', 'NYSE'),
+    ('BLK', 'BlackRock Inc.', 'NYSE'),
+    ('SCHW', 'Charles Schwab Corp', 'NYSE'),
+    ('AXP', 'American Express Co.', 'NYSE'),
+    ('PYPL', 'PayPal Holdings Inc.', 'Nasdaq'),
+    ('SQ', 'Block Inc.', 'NYSE'),
+    ('SOFI', 'SoFi Technologies Inc.', 'Nasdaq'),
+    ('RIVN', 'Rivian Automotive Inc.', 'Nasdaq'),
+    ('LCID', 'Lucid Group Inc.', 'Nasdaq'),
+    ('NIO', 'NIO Inc.', 'NYSE'),
+    ('F', 'Ford Motor Co.', 'NYSE'),
+    ('GM', 'General Motors Co.', 'NYSE'),
+    ('DAL', 'Delta Air Lines Inc.', 'NYSE'),
+    ('UAL', 'United Airlines Holdings Inc.', 'Nasdaq'),
+    ('AAL', 'American Airlines Group Inc.', 'Nasdaq'),
+    ('MARA', 'MARA Holdings Inc.', 'Nasdaq'),
+    ('RIOT', 'Riot Platforms Inc.', 'Nasdaq'),
+    ('GME', 'GameStop Corp', 'NYSE'),
+    ('AMC', 'AMC Entertainment Holdings', 'NYSE'),
+    ('BABA', 'Alibaba Group Holding ADR', 'NYSE'),
+    ('JD', 'JD.com Inc. ADR', 'Nasdaq'),
+    ('PDD', 'PDD Holdings Inc.', 'Nasdaq'),
+    ('NVO', 'Novo Nordisk A/S ADR', 'NYSE'),
+    ('AZN', 'AstraZeneca plc ADR', 'Nasdaq'),
+    ('SAP', 'SAP SE ADR', 'NYSE'),
+    ('XLK', 'Technology Select Sector SPDR', 'NYSE Arca'),
+    ('XLF', 'Financial Select Sector SPDR', 'NYSE Arca'),
+    ('XLE', 'Energy Select Sector SPDR', 'NYSE Arca'),
+    ('XLV', 'Health Care Select Sector SPDR', 'NYSE Arca'),
+    ('XLY', 'Consumer Discretionary Select Sector SPDR', 'NYSE Arca'),
+    ('XLP', 'Consumer Staples Select Sector SPDR', 'NYSE Arca'),
+    ('XLI', 'Industrial Select Sector SPDR', 'NYSE Arca'),
+    ('XLB', 'Materials Select Sector SPDR', 'NYSE Arca'),
+    ('XLU', 'Utilities Select Sector SPDR', 'NYSE Arca'),
+    ('XLRE', 'Real Estate Select Sector SPDR', 'NYSE Arca'),
+    ('XLC', 'Communication Services Select Sector SPDR', 'NYSE Arca'),
+    ('SMH', 'VanEck Semiconductor ETF', 'Nasdaq'),
+    ('SOXX', 'iShares Semiconductor ETF', 'Nasdaq'),
+    ('XBI', 'SPDR S&P Biotech ETF', 'NYSE Arca'),
+    ('KRE', 'SPDR S&P Regional Banking ETF', 'NYSE Arca'),
+    ('ARKK', 'ARK Innovation ETF', 'NYSE Arca'),
+    ('ARKG', 'ARK Genomic Revolution ETF', 'NYSE Arca'),
+    ('ARKQ', 'ARK Autonomous Technology & Robotics ETF', 'NYSE Arca'),
+    ('GLD', 'SPDR Gold Trust', 'NYSE Arca'),
+    ('SLV', 'iShares Silver Trust', 'NYSE Arca'),
+    ('IAU', 'iShares Gold Trust', 'NYSE Arca'),
+    ('USO', 'United States Oil Fund', 'NYSE Arca'),
+    ('TLT', 'iShares 20+ Year Treasury Bond ETF', 'Nasdaq'),
+    ('IEF', 'iShares 7-10 Year Treasury Bond ETF', 'Nasdaq'),
+    ('SHY', 'iShares 1-3 Year Treasury Bond ETF', 'Nasdaq'),
+    ('HYG', 'iShares iBoxx High Yield Corporate Bond ETF', 'NYSE Arca'),
+    ('LQD', 'iShares iBoxx Investment Grade Corporate Bond ETF', 'NYSE Arca'),
+    ('BND', 'Vanguard Total Bond Market ETF', 'NYSE Arca'),
+    ('EEM', 'iShares MSCI Emerging Markets ETF', 'NYSE Arca'),
+    ('EFA', 'iShares MSCI EAFE ETF', 'NYSE Arca'),
+    ('VXUS', 'Vanguard Total International Stock ETF', 'Nasdaq'),
+    ('VWO', 'Vanguard FTSE Emerging Markets ETF', 'NYSE Arca'),
+    ('IEMG', 'iShares Core MSCI Emerging Markets ETF', 'NYSE Arca'),
+    ('SPXL', 'Direxion Daily S&P 500 Bull 3X', 'NYSE Arca'),
+    ('TQQQ', 'ProShares UltraPro QQQ', 'Nasdaq'),
+    ('SQQQ', 'ProShares UltraPro Short QQQ', 'Nasdaq'),
+    ('SOXL', 'Direxion Daily Semiconductor Bull 3X', 'NYSE Arca'),
+    ('SOXS', 'Direxion Daily Semiconductor Bear 3X', 'NYSE Arca'),
+    ('UVXY', 'ProShares Ultra VIX Short-Term Futures', 'NYSE Arca'),
+    ('VIXY', 'ProShares VIX Short-Term Futures ETF', 'NYSE Arca'),
+    ('VXX', 'iPath Series B S&P 500 VIX Short-Term Futures ETN', 'CBOE'),
+    ('IBIT', 'iShares Bitcoin Trust ETF', 'Nasdaq'),
+    ('FBTC', 'Fidelity Wise Origin Bitcoin Fund', 'CBOE'),
+    ('ETHA', 'iShares Ethereum Trust ETF', 'Nasdaq'),
+    ('MCHI', 'iShares MSCI China ETF', 'Nasdaq'),
+    ('KWEB', 'KraneShares CSI China Internet ETF', 'NYSE Arca'),
+    ('LABU', 'Direxion Daily S&P Biotech Bull 3X', 'NYSE Arca'),
+    ('TNA', 'Direxion Daily Small Cap Bull 3X', 'NYSE Arca'),
+    ('UPRO', 'ProShares UltraPro S&P 500', 'NYSE Arca'),
+    ('SPXU', 'ProShares UltraPro Short S&P 500', 'NYSE Arca'),
+    ('MDY', 'SPDR S&P MidCap 400 ETF Trust', 'NYSE'),
+    ('IJH', 'iShares Core S&P Mid-Cap ETF', 'NYSE Arca'),
+    ('IJR', 'iShares Core S&P Small-Cap ETF', 'NYSE Arca'),
+    ('QTEC', 'First Trust NASDAQ-100 Technology Sector ETF', 'Nasdaq'),
+    ('BOTZ', 'Global X Robotics & Artificial Intelligence ETF', 'Nasdaq'),
+    ('HIMS', 'Hims & Hers Health Inc.', 'NYSE'),
+    ('DKNG', 'DraftKings Inc.', 'Nasdaq'),
+    ('U', 'Unity Software Inc.', 'NYSE'),
+    ('RBLX', 'Roblox Corp', 'NYSE'),
+    ('SPOT', 'Spotify Technology S.A.', 'NYSE'),
+    ('TTD', 'The Trade Desk Inc.', 'Nasdaq'),
+    ('MELI', 'MercadoLibre Inc.', 'Nasdaq'),
+    ('SE', 'Sea Ltd', 'NYSE'),
+    ('NU', 'Nu Holdings Ltd', 'NYSE'),
+]
+
+_LISTED_EX = {'NASDAQ', 'NYSE', 'NYSE ARCA', 'NYSEARCA', 'AMEX', 'NYSE AMERICAN', 'NYSE MKT', 'NYSEAMER',
+              'CBOE', 'BATS', 'BZX', 'ARCA', 'NASDAQ GM', 'NASDAQ GS', 'NASDAQ CM', 'NYSE AMER'}
+
+def _norm_ex(ex):
+    e = (ex or '').strip()
+    u = e.upper().replace('.', '')
+    if u in ('NASDAQ', 'NASDAQ GM', 'NASDAQ GS', 'NASDAQ CM', 'NMS', 'NGS', 'NCM'): return 'Nasdaq'
+    if u in ('NYSE ARCA', 'NYSEARCA', 'ARCA', 'PCX'): return 'NYSE Arca'
+    if u in ('NYSE AMERICAN', 'NYSE AMER', 'NYSEAMER', 'NYSE MKT', 'AMEX', 'ASE'): return 'AMEX'
+    if u in ('CBOE', 'BATS', 'BZX', 'BZXEXCHANGE'): return 'CBOE'
+    if u in ('NYSE', 'NYS'): return 'NYSE'
+    if u in ('OTC', 'OTCQB', 'OTCQX', 'PINK', 'EXPM', 'POTA', 'POTC'): return 'OTC'
+    return e
+
+def _symbol_rank(sym, ex, popular_idx):
+    if sym in popular_idx: return popular_idx[sym]
+    u = (ex or '').upper()
+    if u in ('OTC',): return 20000
+    if u in ('NASDAQ', 'NYSE'): return 1000
+    if u in ('NYSE ARCA', 'AMEX', 'CBOE'): return 1500
+    return 5000
+
+def _add_sym(out, sym, name, ex, popular_idx):
+    sym = (sym or '').upper().strip()
+    if not sym or not re.match(r'^[A-Z0-9][A-Z0-9.\-]{0,9}$', sym): return
+    if re.search(r'(-WT[A-Z]?|\.WT[A-Z]?|-W[AS]?$|\.W[AS]?$|-U$|\.U$|-R$|\.R$)$', sym): return
+    ex = _norm_ex(ex)
+    rec = out.get(sym)
+    rank = _symbol_rank(sym, ex, popular_idx)
+    if rec is None or (name and len(name) > len(rec.get('name') or '')) or (ex and not rec.get('exchange')):
+        out[sym] = {'symbol': sym, 'name': name or (rec or {}).get('name') or sym, 'exchange': ex or (rec or {}).get('exchange') or '', 'rank': min(rank, (rec or {}).get('rank', rank))}
+    else:
+        rec['rank'] = min(rec['rank'], rank)
+    # Berkshire-style aliases
+    if '-' in sym:
+        alt = sym.replace('-', '.')
+        if alt not in out:
+            out[alt] = {'symbol': alt, 'name': out[sym]['name'], 'exchange': out[sym]['exchange'], 'rank': out[sym]['rank']}
+
+def _nasdaq_symbol_rows(kind):
+    d = nasdaq(f'/api/screener/{kind}?tableonly=true&limit=25&offset=0&download=true')
+    rows = (d.get('data') or {}).get('rows') or d.get('data') or []
+    if isinstance(rows, dict): rows = rows.get('rows') or []
+    out = []
+    for r in rows if isinstance(rows, list) else []:
+        s = (r.get('symbol') or r.get('ticker') or '').upper().strip()
+        if not s: continue
+        name = (r.get('name') or r.get('companyName') or r.get('company') or '').replace(' Common Stock', '').replace(' Ordinary Shares', '').strip()
+        ex = r.get('exchange') or r.get('exCode') or ('Nasdaq' if kind == 'etf' else '')
+        out.append((s, name, ex))
+    return out
+
+def symbol_universe():
+    """Cached full US symbol list for /api/symbols (disk + memory, ~24h)."""
+    path = os.path.join(ROOT, 'data', 'symbols.json')
+    def go():
+        now = time.time()
+        if os.path.isfile(path) and now - os.path.getmtime(path) < 86400:
+            try:
+                data = json.load(open(path))
+                rows = data if isinstance(data, list) else data.get('symbols') or []
+                if len(rows) > 100: return rows
+            except Exception:
+                pass
+        popular_idx = {s: i for i, (s, _n, _e) in enumerate(_POPULAR_SYMBOLS)}
+        out = {}
+        for s, n, e in _POPULAR_SYMBOLS:
+            _add_sym(out, s, n, e, popular_idx)
+        try:
+            raw = json.loads(sec_get('https://www.sec.gov/files/company_tickers_exchange.json'))
+            fields = raw.get('fields') or ['cik', 'name', 'ticker', 'exchange']
+            idx = {n: i for i, n in enumerate(fields)}
+            ti, ni, ei = idx.get('ticker', 2), idx.get('name', 1), idx.get('exchange', 3)
+            for row in raw.get('data') or []:
+                _add_sym(out, str(row[ti] or ''), str(row[ni] or '').strip(), str(row[ei] or '') if len(row) > ei else '', popular_idx)
+        except Exception:
+            try:
+                d = json.loads(sec_get('https://www.sec.gov/files/company_tickers.json'))
+                for v in d.values():
+                    _add_sym(out, (v.get('ticker') or '').upper(), (v.get('title') or '').strip(), '', popular_idx)
+            except Exception:
+                pass
+        for kind in ('stocks', 'etf'):
+            try:
+                for s, n, e in _nasdaq_symbol_rows(kind):
+                    _add_sym(out, s, n, e, popular_idx)
+            except Exception:
+                pass
+        rows = sorted(out.values(), key=lambda x: (x['rank'], x['symbol']))
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w') as f: json.dump({'ts': now, 'count': len(rows), 'symbols': rows}, f, ensure_ascii=False, separators=(',', ':'))
+        except Exception:
+            pass
+        return rows
+    try:
+        return cached('symbols:universe', 86400, go)
+    except Exception:
+        if os.path.isfile(path):
+            try:
+                data = json.load(open(path))
+                return data if isinstance(data, list) else data.get('symbols') or []
+            except Exception:
+                pass
+        return [{'symbol': s, 'name': n, 'exchange': e, 'rank': i} for i, (s, n, e) in enumerate(_POPULAR_SYMBOLS)]
+
+
 FUNDS = [('Berkshire Hathaway', 1067983), ('Bridgewater Associates', 1350694), ('Renaissance Technologies', 1037389),
          ('Citadel Advisors', 1423053), ('Pershing Square (Ackman)', 1336528), ('Scion Asset Mgmt (Burry)', 1649339),
          ('Duquesne Family Office (Druckenmiller)', 1536411), ('Soros Fund Management', 1029160), ('Tiger Global', 1167483),
@@ -1511,6 +1802,7 @@ SRC = {  # path -> (source, class)  class: realtime | delayed | eod | daily | qu
     '/api/news': ('RSS: CNBC · MarketWatch · Seeking Alpha · Google News', 'news'),
     '/api/og': ('Open Graph (publisher page)', 'news'),
     '/api/search': ('Nasdaq symbol lookup', 'daily'),
+    '/api/symbols': ('SEC company_tickers_exchange + Nasdaq screener', 'daily'),
     '/api/history': ('Nasdaq historical prices', 'eod'),
     '/api/technicals': ('Nasdaq historical prices (own calculation)', 'eod'),
     '/api/earnings': ('Nasdaq earnings calendar (Zacks)', 'daily'),
@@ -1588,6 +1880,8 @@ def api(path, q):
         return og_image(g('url', ''))
     if path == '/api/search':
         return search_symbols(g('q', ''))
+    if path == '/api/symbols':
+        return symbol_universe()
     if path == '/api/history':
         h = get_history(g('symbol', 'SPY'), int(g('days', 800)))
         return h
