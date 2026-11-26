@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Market Internal – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
+<link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="pw-page" id="root">
+<div class="pw-eyebrow"><span class="pw-live"><span class="sq-dot"></span>LIVE</span></div><h1>Market Internal</h1>
+<p class="sub">Độ rộng thị trường tự tính từ báo giá real-time của toàn bộ S&amp;P 500 + Nasdaq-100 (~<span id="in-n">…</span> mã). Máy chủ lấy mẫu mỗi phút trong phiên để vẽ biểu đồ trong ngày.</p>
+<div class="pw-card"><span class="pw-badge" data-badge="/api/internals"></span><div id="in-status" class="pw-note"></div><div class="pw-kpis" id="in-kpi"></div></div>
+<div class="pw-grid c2"><div class="pw-card"><h2>Độ rộng theo ngành (GICS)</h2><div class="pw-tbl-wrap"><table class="pw-tbl" id="in-sec"></table></div></div>
+<div class="pw-card"><h2>Tăng / giảm mạnh nhất trong chỉ số</h2><div id="in-movers"></div></div></div>
+<div class="pw-card"><h2>Biểu đồ trong phiên (máy chủ lấy mẫu)</h2><span class="pw-badge" data-badge="/api/internals/history"></span><div class="pw-grid c2" id="in-charts"></div></div>
+<div class="pw-card"><h2>Ghi chú về nguồn &amp; giới hạn</h2><ul class="sum-list pw-note" id="in-notes"></ul></div>
+</div>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/internals.js"></script>
+</body></html>

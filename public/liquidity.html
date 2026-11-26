@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Liquidity Gauge – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
+<link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="pw-page" id="root">
+<div class="pw-eyebrow">Macro</div><h1>Liquidity Gauge</h1>
+<p class="sub">Thanh khoản ròng của Fed = WALCL (tổng tài sản Fed) − TGA (tài khoản Kho bạc) − RRP (reverse repo qua đêm). So sánh với S&amp;P 500 (SPY).</p>
+<div class="pw-card"><span class="pw-badge" data-badge="/api/liquidity"></span><div class="pw-kpis" id="lq-kpi"></div></div>
+<div class="pw-card"><h2>Net Liquidity vs SPY</h2><canvas id="lq-c1"></canvas></div>
+<div class="pw-grid c2"><div class="pw-card"><h2>WALCL (tỷ USD)</h2><canvas id="lq-c2"></canvas></div><div class="pw-card"><h2>TGA &amp; RRP (tỷ USD)</h2><canvas id="lq-c3"></canvas></div></div>
+<div class="pw-card"><h2>Bảng số liệu</h2><div class="pw-tbl-wrap"><table class="pw-tbl" id="lq-tbl"></table></div><p class="pw-note" id="lq-note"></p></div>
+</div>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/liquidity.js"></script>
+</body></html>

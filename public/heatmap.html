@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bản Đồ Nhiệt – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css"><link rel="stylesheet" href="/css/entry.css"><link rel="stylesheet" href="/css/default.css">
+<link rel="stylesheet" href="/css/pages.css"><link rel="stylesheet" href="/css/PostGrid.css"><link rel="stylesheet" href="/css/PostCardImage.css">
+<link rel="stylesheet" href="/css/BrandMark.css"><link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+<div class="pw-page" id="root">
+<div class="pw-eyebrow">Heatmap</div><h1>Bản Đồ Nhiệt</h1>
+<p class="sub">Bản đồ nhiệt S&amp;P 500 tự dựng từ báo giá real-time (kích thước = vốn hoá, màu = % thay đổi trong ngày). Tab TradingView là widget miễn phí (trễ ~15 phút).</p>
+<div class="pw-card"><div class="pw-tabs" id="hm-tabs"><button class="pw-tab active" data-t="own">Bản đồ tự dựng (S&amp;P 500)</button><button class="pw-tab" data-t="tv-sp">TradingView S&amp;P 500</button><button class="pw-tab" data-t="tv-nq">TradingView Nasdaq 100</button><button class="pw-tab" data-t="tv-all">TradingView toàn thị trường Mỹ</button></div>
+<div id="hm-badge"></div>
+<div id="hm-own"><div class="pw-row"><span class="pw-note">Màu theo:</span><select id="hm-by" class="pw-in" style="max-width:180px"><option value="cp">% thay đổi hôm nay</option></select><span class="pw-note" id="hm-info"></span></div><div class="tm" id="hm-tm"></div><div class="pw-note" id="hm-legend" style="margin-top:8px"></div></div>
+<div id="hm-tv" class="pw-tvbox" style="height:720px" hidden></div></div>
+</div>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/heatmap.js"></script>
+</body></html>
