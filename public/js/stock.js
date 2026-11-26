@@ -32,8 +32,23 @@ async function news() {
 }
 let TVX = '';
 const tvEx = (e) => ({ 'NASDAQ': 'NASDAQ', 'NYSE': 'NYSE', 'NYSE ARCA': 'AMEX', 'NYSEARCA': 'AMEX', 'ARCA': 'AMEX', 'AMEX': 'AMEX', 'NYSE AMERICAN': 'AMEX', 'BATS': 'AMEX' }[(e || '').toUpperCase()] || '');
+let rt = null, tab = 'rt', rtTheme = '';
+function rtMount() {
+  if (rt) { rt.destroy(); rt = null; }
+  const el = document.getElementById('st-rt');
+  if (!window.LightweightCharts || !PW.RTChart) { el.innerHTML = '<div class="pw-err">Không tải được thư viện biểu đồ real-time – dùng tab TradingView.</div>'; return; }
+  rt = new PW.RTChart(el, { symbol: sym, tf: '5m', showSymbol: false, showTf: true });
+}
+function setTab(t) {
+  tab = t; document.getElementById('st-tab-rt').classList.toggle('is-on', t === 'rt'); document.getElementById('st-tab-tv').classList.toggle('is-on', t === 'tv');
+  document.getElementById('st-rt').hidden = t !== 'rt'; document.getElementById('st-tvwrap').hidden = t !== 'tv';
+  if (t === 'tv') widgets(); else if (!rt) rtMount();
+}
+document.getElementById('st-tab-rt').onclick = () => setTab('rt');
+document.getElementById('st-tab-tv').onclick = () => setTab('tv');
 function widgets() {
   const tvs = (TVX ? TVX + ':' : '') + sym;
+  if (tab === 'rt') { const dk = document.documentElement.dataset.theme; if (!rt || rtTheme !== dk) { rtTheme = dk; rtMount(); } PW.tv('st-profile', 'symbol-profile', { symbol: tvs, width: '100%', height: '100%' }); PW.tv('st-fundamental', 'financials', { symbol: tvs, displayMode: 'regular', width: '100%', height: '100%' }); return; }
   PW.tv('st-chart', 'advanced-chart', { symbol: tvs, interval: 'D', timezone: 'America/New_York', style: '1', allow_symbol_change: true, studies: ['STD;SMA'], support_host: 'https://www.tradingview.com' });
   PW.tv('st-profile', 'symbol-profile', { symbol: tvs, width: '100%', height: '100%' });
   PW.tv('st-fundamental', 'financials', { symbol: tvs, displayMode: 'regular', width: '100%', height: '100%' });

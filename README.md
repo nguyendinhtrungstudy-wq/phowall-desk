@@ -39,3 +39,9 @@ Without a key the site works as before (CNBC quotes polled every ~15 s). With a 
 * **Mac/Linux local:** create a file `.env` next to `server.py` with one line `FINNHUB_API_KEY=your_key_here` (e.g. `echo 'FINNHUB_API_KEY=your_key_here' > .env` in Terminal), then run `./start.sh`. On Windows put the same line in `.env` and run `start.bat`. `.env` is git-ignored.
 * **Render:** Dashboard > phowall-desk > Environment > add `FINNHUB_API_KEY`, then save (it redeploys).
 * The websocket only stays open while a browser is using the site (closes after 10 min idle) and reconnects with backoff.
+
+## Real-time candlestick charts (Lightweight Charts)
+`/charts.html` (Đa Biểu Đồ) cells and the stock page have a **Real-time** mode (TradingView's open-source Lightweight Charts, Apache-2.0, loaded from unpkg/jsDelivr with a local copy in `public/vendor/`) besides the free **TradingView** widget (≈15 min delayed).
+* History: `GET /api/bars?symbol=NVDA&tf=1m|5m|15m|30m|1h|1D|1W`. 1m = CNBC chart service (last ~2 sessions incl. pre/after-market); 5m–1h = Yahoo Finance chart (up to 30–730 days) with CNBC 5m bars as fallback (~8 sessions); 1D/1W = Nasdaq historical + today's session from CNBC. After-hours volume from CNBC is discarded (unusable).
+* Live: with `FINNHUB_API_KEY` the last candle updates from every Finnhub (IEX) trade through the existing SSE stream (`/api/live/stream`, tick items carry the server-built current 1-minute bar). Candle volume comes from the history source (consolidated), not from IEX. Badge shows "Real-time · Finnhub (IEX)" when connected, otherwise the delay of the source.
+* Toolbar: intervals, indicators (Volume, SMA/EMA 20/50/200, VWAP, Bollinger, RSI, MACD), drawing (horizontal line, trend line, undo, clear — saved per symbol in localStorage), crosshair OHLC legend.
