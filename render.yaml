@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: phowall-desk
+    runtime: docker
+    plan: free
+    envVars:
+      - key: HOST
+        value: "0.0.0.0"
+      - key: SEC_UA
+        value: "PhoWallDesk elevategears.com"

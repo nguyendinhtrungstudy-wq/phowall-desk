@@ -1,0 +1,1311 @@
+#!/usr/bin/env python3
+"""
+Phố Wall Desk - local server (stdlib only, no pip install needed).
+Serves ./public and a small JSON API that proxies FREE public US-market sources:
+  quotes .......... CNBC public quote web-service
+  news ............ public RSS (CNBC, MarketWatch, Seeking Alpha, Google News per-ticker) + Nasdaq news
+  history/options . Nasdaq public api (historical prices, option chains, earnings calendar, screener)
+  filings ......... SEC EDGAR (13F holdings, XBRL company facts)  -> set SEC_UA env var to your contact
+  congress ........ US House Clerk periodic-transaction-report index + PDFs
+Run:  python3 server.py [port]
+"""
+import sys, os, re, json, math, time, gzip, io, zipfile, subprocess, tempfile, threading, traceback
+import urllib.request, urllib.parse, urllib.error
+import xml.etree.ElementTree as ET
+from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from html import unescape
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+PUBLIC = os.path.join(ROOT, 'public')
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else int(os.environ.get('PORT', 8080))
+BROWSER_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
+SEC_UA = os.environ.get('SEC_UA', 'PhoWallDesk/1.0 personal-use contact@example.com')
+
+MAX_STALE = 900  # seconds a stale cache entry may be served after an upstream failure
+
+# ---------------------------------------------------------------- helpers
+_cache = {}
+_lock = threading.Lock()
+_tl = threading.local()
+
+def _note(fetched, stale):
+    m = getattr(_tl, 'meta', None)
+    if m is None: return
+    m['fetched'] = fetched if m['fetched'] is None else min(m['fetched'], fetched)
+    m['stale'] = m['stale'] or stale
+
+def cached(key, ttl, fn):
+    now = time.time()
+    with _lock:
+        hit = _cache.get(key)
+        if hit and now - hit[0] < ttl:
+            _note(hit[0], False)
+            return hit[1]
+    try:
+        val = fn()
+    except Exception:
+        with _lock:
+            hit = _cache.get(key)
+        if hit and now - hit[0] < MAX_STALE:  # stale data is served ONLY briefly and is flagged (X-PW-Stale + age) so the UI can label it
+            _note(hit[0], True)
+            return hit[1]
+        raise
+    with _lock:
+        _cache[key] = (now, val)
+    _note(now, False)
+    return val
+
+def http_get(url, ua=BROWSER_UA, headers=None, timeout=25, raw=False):
+    h = {'User-Agent': ua, 'Accept': '*/*', 'Accept-Encoding': 'gzip'}
+    if headers: h.update(headers)
+    req = urllib.request.Request(url, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = r.read()
+        if r.headers.get('Content-Encoding') == 'gzip':
+            data = gzip.decompress(data)
+    return data if raw else data.decode('utf-8', 'replace')
+
+def jget(url, **kw):
+    return json.loads(http_get(url, headers={'Accept': 'application/json, text/plain, */*'}, **kw))
+
+def num(s, default=None):
+    if s is None: return default
+    if isinstance(s, (int, float)): return float(s)
+    s = str(s).replace(',', '').replace('$', '').replace('%', '').replace('+', '').strip()
+    if s in ('', '--', 'N/A', 'null', 'None'): return default
+    try: return float(s)
+    except ValueError: return default
+
+# ---------------------------------------------------------------- quotes (CNBC)
+INDEX_SYMS = ['.SPX', '.IXIC', '.DJI', '.RUT', '.VIX']
+def cnbc_symbol(s):
+    s = s.strip().upper()
+    if s in ('SPX', '^GSPC'): return '.SPX'
+    if s in ('NDX',): return '.NDX'
+    if s in ('DJI', '^DJI'): return '.DJI'
+    if s in ('IXIC', '^IXIC'): return '.IXIC'
+    if s in ('VIX', '^VIX'): return '.VIX'
+    if s in ('RUT', '^RUT'): return '.RUT'
+    return s.replace('-', '.') if re.match(r'^[A-Z]{1,5}-[A-Z]$', s) else s
+
+def get_quotes(symbols):
+    alias = {}
+    cleaned = []
+    for s in symbols:
+        s = s.strip()
+        if s.upper().startswith('FUT:'):
+            real = fut_symbol(s[4:].upper()); alias[real] = s.upper(); cleaned.append(real)
+        elif s: cleaned.append(s)
+    symbols = cleaned
+    syms = [cnbc_symbol(s) for s in symbols if s.strip()][:100]
+    if not syms: return {}
+    key = 'q:' + ','.join(sorted(syms))
+    def go():
+        url = ('https://quote.cnbc.com/quote-html-webservice/restQuote/symbolType/symbol?symbols=' +
+               urllib.parse.quote('|'.join(syms), safe='|.@=^') +
+               '&requestMethod=itv&noform=1&partnerId=2&fund=1&exthrs=1&output=json&events=1')
+        d = jget(url)
+        out = {}
+        fq = d.get('FormattedQuoteResult', {}).get('FormattedQuote', [])
+        if isinstance(fq, dict): fq = [fq]
+        for q in fq:
+            if q.get('code') not in (0, '0', None) and not q.get('last'): continue
+            ext = q.get('ExtendedMktQuote') or {}
+            ev = q.get('EventData') or {}
+            sym = q.get('symbol')
+            out[sym] = {
+                'symbol': sym, 'name': q.get('name') or q.get('shortName'), 'realTime': q.get('realTime'), 'type': q.get('type'),
+                'exchange': q.get('exchange'), 'last': num(q.get('last')), 'change': num(q.get('change')),
+                'changePct': num(q.get('change_pct')), 'open': num(q.get('open')), 'high': num(q.get('high')),
+                'low': num(q.get('low')), 'prevClose': num(q.get('previous_day_closing')),
+                'volume': q.get('volume_alt') or q.get('volume'), 'time': q.get('last_time'),
+                'mktStatus': q.get('curmktstatus'), 'yrHigh': num(q.get('yrhiprice')), 'yrLow': num(q.get('yrloprice')),
+                'pe': num(q.get('pe')), 'eps': num(q.get('eps')), 'mktCap': q.get('mktcapView'),
+                'beta': num(q.get('beta')), 'divYield': q.get('dividendyield'), 'fwdPe': num(q.get('fpe')),
+                'revTTM': q.get('revenuettm'), 'netMargin': q.get('NETPROFTTM'), 'roe': q.get('ROETTM'),
+                'avgVol10d': q.get('tendayavgvol'), 'nextEarnings': ev.get('next_earnings_date'),
+                'ext': ({'type': ext.get('type'), 'last': num(ext.get('last')), 'change': num(ext.get('change')),
+                         'changePct': num(ext.get('change_pct')), 'time': ext.get('last_time')} if ext else None),
+            }
+        for real, al in alias.items():
+            root, code, yy = real[:-3], real[-3], real[-2:]
+            for k in (real, f'@{root}{yy}{code}'):
+                if k in out:
+                    out[al] = dict(out[k], symbol=al, name=FUT_NAMES.get(al[4:], out[k].get('name')) + ' (' + real + ')'); break
+        return out
+    return cached(key, 5, go)
+
+# ---------------------------------------------------------------- news (RSS)
+FEEDS = {
+    'top':        [('CNBC', 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=100003114')],
+    'markets':    [('CNBC', 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258'),
+                   ('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_marketpulse')],
+    'investing':  [('CNBC', 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=15839069')],
+    'economy':    [('CNBC', 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258'),
+                   ('CNBC', 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664')],
+    'tech':       [('CNBC', 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=19854910')],
+    'marketwatch':[('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_topstories')],
+    'squawk':     [('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_realtimeheadlines'),
+                   ('MarketWatch', 'https://feeds.content.dowjones.io/public/rss/mw_marketpulse'),
+                   ('Seeking Alpha', 'https://seekingalpha.com/market_currents.xml')],
+    'seekingalpha':[('Seeking Alpha', 'https://seekingalpha.com/market_currents.xml')],
+}
+FEEDS['all'] = FEEDS['top'] + FEEDS['markets'][1:] + FEEDS['investing'] + FEEDS['tech'] + FEEDS['marketwatch'] + FEEDS['seekingalpha']
+NS = {'media': 'http://search.yahoo.com/mrss/', 'dc': 'http://purl.org/dc/elements/1.1/', 'content': 'http://purl.org/rss/1.0/modules/content/'}
+
+def strip_html(s):
+    return unescape(re.sub(r'<[^>]+>', '', s or '')).strip()
+
+def parse_rss(xml_text, source):
+    root = ET.fromstring(xml_text.encode('utf-8'))
+    items = []
+    for it in root.iter('item'):
+        g = lambda t: (it.findtext(t) or '').strip()
+        img = None
+        for tag in ('{%s}content' % NS['media'], '{%s}thumbnail' % NS['media']):
+            e = it.find(tag)
+            if e is not None and e.get('url'): img = e.get('url'); break
+        if not img:
+            enc = it.find('enclosure')
+            if enc is not None and (enc.get('type') or '').startswith('image'): img = enc.get('url')
+        if not img:
+            m = re.search(r'<img[^>]+src="([^"]+)"', g('description'))
+            if m: img = m.group(1)
+        try:
+            ts = parsedate_to_datetime(g('pubDate')).astimezone(timezone.utc)
+        except Exception:
+            ts = datetime.now(timezone.utc)
+        src = source
+        s_el = it.find('source')
+        if s_el is not None and s_el.text: src = s_el.text.strip()
+        title = strip_html(g('title'))
+        items.append({'title': title, 'link': g('link'), 'source': src,
+                      'published': ts.isoformat(), 'ts': ts.timestamp(),
+                      'summary': strip_html(g('description'))[:260], 'image': img})
+    return items
+
+def fetch_feed(name, url):
+    def go():
+        return parse_rss(http_get(url, timeout=15), name)
+    try:
+        return cached('rss:' + url, 120, go)
+    except Exception:
+        return []
+
+def get_news(feed='top', symbol=None, limit=40):
+    if symbol:
+        q = urllib.parse.quote_plus(f'{symbol} stock')
+        url = f'https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en'
+        srcs = [('Google News', url)]
+        key = 'news:sym:' + symbol
+    else:
+        srcs = FEEDS.get(feed, FEEDS['top']); key = 'news:' + feed
+    def go():
+        seen, out = set(), []
+        for name, url in srcs:
+            for it in fetch_feed(name, url):
+                k = re.sub(r'\W+', '', it['title'].lower())[:60]
+                if k in seen or not it['title']: continue
+                seen.add(k); out.append(it)
+        out.sort(key=lambda x: -x['ts'])
+        return out
+    return cached(key, 60, go)[:limit]
+
+OG_HOSTS = ('cnbc.com', 'marketwatch.com', 'seekingalpha.com', 'barrons.com', 'wsj.com')
+def og_image(url):
+    host = urllib.parse.urlparse(url).netloc.lower()
+    if not any(host == h or host.endswith('.' + h) for h in OG_HOSTS): raise RuntimeError('host not allowed')
+    def go():
+        html = http_get(url, timeout=12)[:200000]
+        m = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)', html) or \
+            re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image', html)
+        return {'image': unescape(m.group(1)) if m else None}
+    return cached('og:' + url, 86400, go)
+
+# ---------------------------------------------------------------- Nasdaq public api
+def nasdaq(path):
+    return jget('https://api.nasdaq.com' + path)
+
+def asset_class(sym):
+    # etf list used by the tools; everything else = stocks
+    etfs = {'SPY','QQQ','IWM','DIA','XLK','XLF','XLE','XLV','XLY','XLP','XLI','XLB','XLU','XLRE','XLC','SMH','GLD','TLT','ARKK','VTI','VOO','IVV','SOXX','XBI','KRE','USO','SLV','HYG','LQD','EEM','EFA','VXX','TQQQ','SQQQ','SPXL','SOXL','IBIT'}
+    return 'etf' if sym.upper() in etfs else 'stocks'
+
+def get_history(sym, days=800):
+    sym = sym.upper()
+    full = _history_full(sym)
+    cut = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
+    return [r for r in full if r['d'] >= cut]
+
+def _history_full(sym):
+    def go():
+        to = datetime.now(); fr = to - timedelta(days=900)
+        d = nasdaq(f"/api/quote/{urllib.parse.quote(sym)}/historical?assetclass={asset_class(sym)}&fromdate={fr:%Y-%m-%d}&limit=9999&todate={to:%Y-%m-%d}")
+        rows = ((d.get('data') or {}).get('tradesTable') or {}).get('rows') or []
+        out = []
+        for r in rows:
+            try: dt = datetime.strptime(r['date'], '%m/%d/%Y')
+            except Exception: continue
+            out.append({'d': dt.strftime('%Y-%m-%d'), 'o': num(r['open']), 'h': num(r['high']), 'l': num(r['low']),
+                        'c': num(r['close']), 'v': num(r['volume'], 0)})
+        out.sort(key=lambda x: x['d'])
+        return out
+    return cached('hist:' + sym, 1800, go)
+
+def get_earnings(date):
+    def go():
+        d = nasdaq(f'/api/calendar/earnings?date={date}')
+        rows = ((d.get('data') or {}).get('rows')) or []
+        return [{'time': r.get('time'), 'symbol': r.get('symbol'), 'name': r.get('name'), 'mktCap': r.get('marketCap'),
+                 'epsForecast': r.get('epsForecast'), 'estimates': r.get('noOfEsts'),
+                 'lastYearEps': r.get('lastYearEPS'), 'quarter': r.get('fiscalQuarterEnding')} for r in rows]
+    return cached('earn:' + date, 900, go)
+
+def get_screener(exchange='nasdaq', sort='marketCap', order='desc', limit=50):
+    def go():
+        d = nasdaq(f'/api/screener/stocks?tableonly=true&limit={limit}&exchange={exchange}&sortColumn={sort}&sortOrder={order}')
+        rows = ((d.get('data') or {}).get('table') or {}).get('rows') or (d.get('data') or {}).get('rows') or []
+        return rows
+    return cached(f'scr:{exchange}:{sort}:{order}:{limit}', 300, go)
+
+def search_symbols(q):
+    d = nasdaq('/api/autocomplete/slookup/10?search=' + urllib.parse.quote(q))
+    out = []
+    for r in d.get('data') or []:
+        if r.get('asset') in ('STOCKS', 'ETF') and r.get('subCategory') in ('Common Stock', 'ETF', 'Exchange Traded Fund', 'ADR', 'Index Fund', None, ''):
+            out.append({'symbol': r['symbol'], 'name': r['name'], 'exchange': r.get('exchange'), 'asset': r.get('asset')})
+    return out[:8]
+
+# ---------------------------------------------------------------- options: GEX + flow
+def norm_cdf(x): return 0.5 * (1 + math.erf(x / math.sqrt(2)))
+def norm_pdf(x): return math.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
+R_RATE = 0.043
+
+def bs_price(S, K, T, sig, is_call):
+    if T <= 0 or sig <= 0: return max(0, (S - K) if is_call else (K - S))
+    d1 = (math.log(S / K) + (R_RATE + 0.5 * sig * sig) * T) / (sig * math.sqrt(T)); d2 = d1 - sig * math.sqrt(T)
+    if is_call: return S * norm_cdf(d1) - K * math.exp(-R_RATE * T) * norm_cdf(d2)
+    return K * math.exp(-R_RATE * T) * norm_cdf(-d2) - S * norm_cdf(-d1)
+
+def implied_vol(S, K, T, price, is_call):
+    lo, hi = 0.02, 4.0
+    intrinsic = max(0, (S - K) if is_call else (K - S))
+    if price <= intrinsic + 0.005: return None
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if bs_price(S, K, T, mid, is_call) > price: hi = mid
+        else: lo = mid
+    return (lo + hi) / 2
+
+def bs_gamma(S, K, T, sig):
+    if T <= 0 or sig <= 0: return 0.0
+    d1 = (math.log(S / K) + (R_RATE + 0.5 * sig * sig) * T) / (sig * math.sqrt(T))
+    return norm_pdf(d1) / (S * sig * math.sqrt(T))
+
+def get_chain(sym, max_days=60):
+    sym = sym.upper()
+    def go():
+        today = datetime.now()
+        to = today + timedelta(days=max_days)
+        d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all")
+        data = d.get('data') or {}
+        m = re.search(r'\$([\d,\.]+)', data.get('lastTrade') or '')
+        spot = num(m.group(1)) if m else None
+        rows, cur_exp = [], None
+        for r in ((data.get('table') or {}).get('rows') or []):
+            if r.get('expirygroup'):
+                try: cur_exp = datetime.strptime(r['expirygroup'], '%B %d, %Y')
+                except Exception: cur_exp = None
+                continue
+            if cur_exp is None or r.get('strike') is None: continue
+            rows.append({'exp': cur_exp.strftime('%Y-%m-%d'), 'K': num(r['strike']),
+                         'c': {'last': num(r['c_Last']), 'bid': num(r['c_Bid']), 'ask': num(r['c_Ask']), 'vol': num(r['c_Volume'], 0), 'oi': num(r['c_Openinterest'], 0)},
+                         'p': {'last': num(r['p_Last']), 'bid': num(r['p_Bid']), 'ask': num(r['p_Ask']), 'vol': num(r['p_Volume'], 0), 'oi': num(r['p_Openinterest'], 0)}})
+        return {'spot': spot, 'rows': rows}
+    return cached('chain:' + sym, 120, go)
+
+def mid_price(o):
+    b, a = o.get('bid'), o.get('ask')
+    if b is not None and a is not None and a > 0 and a >= b: return (a + b) / 2
+    return o.get('last')
+
+def compute_gex(sym):
+    ch = get_chain(sym)
+    S = ch['spot']
+    if not S: raise RuntimeError('no spot')
+    now = datetime.now()
+    opts = []  # (K, T, sigma, oi, sign)
+    for r in ch['rows']:
+        exp = datetime.strptime(r['exp'], '%Y-%m-%d') + timedelta(hours=16)
+        T = max((exp - now).total_seconds() / (365 * 86400), 0.5 / 365)
+        if r['K'] is None or r['K'] < S * 0.7 or r['K'] > S * 1.3: continue
+        for side, sign, is_call in (('c', 1, True), ('p', -1, False)):
+            o = r[side]
+            if not o['oi']: continue
+            px = mid_price(o)
+            if not px: continue
+            iv = implied_vol(S, r['K'], T, px, is_call)
+            if iv is None: continue
+            opts.append((r['K'], T, iv, o['oi'], sign, r['exp']))
+    if not opts: raise RuntimeError('no options')
+    def total_gex(spot):
+        t = 0.0
+        for K, T, iv, oi, sign, _ in opts:
+            t += sign * bs_gamma(spot, K, T, iv) * oi * 100 * spot * spot * 0.01
+        return t
+    by_strike = {}
+    for K, T, iv, oi, sign, exp in opts:
+        g = sign * bs_gamma(S, K, T, iv) * oi * 100 * S * S * 0.01
+        e = by_strike.setdefault(K, {'strike': K, 'call': 0.0, 'put': 0.0, 'callOI': 0, 'putOI': 0})
+        if sign > 0: e['call'] += g; e['callOI'] += oi
+        else: e['put'] += g; e['putOI'] += oi
+    strikes = sorted(by_strike.values(), key=lambda e: e['strike'])
+    for e in strikes: e['net'] = e['call'] + e['put']
+    total = sum(e['net'] for e in strikes)
+    near = [e for e in strikes if S * 0.9 <= e['strike'] <= S * 1.1]
+    call_wall = max(near, key=lambda e: e['call'])['strike'] if near else None
+    put_wall = min(near, key=lambda e: e['put'])['strike'] if near else None
+    # gamma flip: sweep spot
+    flip = None
+    prev = None
+    sweep = []
+    for i in range(-20, 21):
+        sp = S * (1 + i * 0.005)
+        g = total_gex(sp); sweep.append({'spot': round(sp, 2), 'gex': g})
+        if prev is not None and (prev[1] < 0) != (g < 0) and flip is None:
+            flip = prev[0] + (sp - prev[0]) * (0 - prev[1]) / (g - prev[1])
+        prev = (sp, g)
+    absum = sum(abs(e['call']) + abs(e['put']) for e in strikes) or 1
+    dhi = max(-100, min(100, 100 * total / absum * 2))
+    return {'symbol': sym.upper(), 'spot': S, 'totalGexPer1pct': total, 'callWall': call_wall, 'putWall': put_wall,
+            'gammaFlip': flip, 'regime': 'positive' if total > 0 else 'negative', 'dhi': dhi,
+            'strikes': [e for e in strikes if S * 0.85 <= e['strike'] <= S * 1.15], 'sweep': sweep,
+            'asOf': datetime.now().isoformat(timespec='seconds'), 'contracts': len(opts)}
+
+def compute_flow(symbols, min_premium=250_000):
+    out = []
+    for sym in symbols:
+        try: ch = get_chain(sym, max_days=45)
+        except Exception: continue
+        S = ch['spot']
+        for r in ch['rows']:
+            for side in ('c', 'p'):
+                o = r[side]; vol, oi = o['vol'] or 0, o['oi'] or 0
+                px = mid_price(o) or o.get('last')
+                if not px or vol < 300: continue
+                prem = vol * px * 100
+                ratio = vol / max(oi, 1)
+                if prem >= min_premium and ratio >= 0.8:
+                    out.append({'symbol': sym.upper(), 'exp': r['exp'], 'strike': r['K'], 'type': 'CALL' if side == 'c' else 'PUT',
+                                'volume': vol, 'oi': oi, 'volOi': round(ratio, 2), 'price': px, 'premium': prem, 'spot': S,
+                                'otmPct': ((r['K'] - S) / S * 100) if S else None})
+    out.sort(key=lambda x: -x['premium'])
+    return out[:80]
+
+# ---------------------------------------------------------------- RRG
+SECTORS = {'XLK': 'Technology', 'XLF': 'Financials', 'XLE': 'Energy', 'XLV': 'Health Care', 'XLY': 'Cons. Discretionary',
+           'XLP': 'Cons. Staples', 'XLI': 'Industrials', 'XLB': 'Materials', 'XLU': 'Utilities', 'XLRE': 'Real Estate', 'XLC': 'Comm. Services'}
+
+def weekly(rows):
+    out = {}
+    for r in rows:
+        dt = datetime.strptime(r['d'], '%Y-%m-%d'); key = (dt - timedelta(days=dt.weekday())).strftime('%Y-%m-%d')
+        out[key] = r['c']
+    return out
+
+def sma(a, n): return [sum(a[i - n + 1:i + 1]) / n if i >= n - 1 else None for i in range(len(a))]
+
+def compute_rrg(symbols, bench='SPY', tail=6, n=14):
+    from concurrent.futures import ThreadPoolExecutor
+    def _h(x):
+        try: return get_history(x, 900)
+        except Exception: return None
+    with ThreadPoolExecutor(6) as ex: hist = dict(zip([bench] + list(symbols), ex.map(_h, [bench] + list(symbols))))
+    b = weekly(hist[bench]); res = []
+    for s in symbols:
+        if not hist.get(s): continue
+        w = weekly(hist[s])
+        keys = [k for k in sorted(b) if k in w]
+        rs = [w[k] / b[k] * 100 for k in keys]
+        m = sma(rs, n)
+        ratio = [100 * rs[i] / m[i] if m[i] else None for i in range(len(rs))]
+        # smooth momentum
+        mom = [None] * len(ratio)
+        for i in range(len(ratio)):
+            if ratio[i] is not None and i >= 5 and ratio[i - 5] is not None: mom[i] = 100 + (ratio[i] - ratio[i - 5])
+        # amplify a bit so it fills the plot like JdK scaling
+        pts = [{'d': keys[i], 'x': 100 + (ratio[i] - 100) * 1.0, 'y': 100 + (mom[i] - 100) * 1.0}
+               for i in range(len(keys)) if ratio[i] is not None and mom[i] is not None][-tail:]
+        if pts: res.append({'symbol': s, 'name': SECTORS.get(s, s), 'points': pts})
+    return {'bench': bench, 'series': res}
+
+# ---------------------------------------------------------------- SEC: tickers, 13F, financials
+def sec_get(url, raw=False):
+    return http_get(url, ua=SEC_UA, timeout=40, raw=raw)
+
+def sec_tickers():
+    def go():
+        d = json.loads(sec_get('https://www.sec.gov/files/company_tickers.json'))
+        return {v['ticker'].upper(): (v['cik_str'], v['title']) for v in d.values()}
+    return cached('sec:tickers', 86400, go)
+
+FUNDS = [('Berkshire Hathaway', 1067983), ('Bridgewater Associates', 1350694), ('Renaissance Technologies', 1037389),
+         ('Citadel Advisors', 1423053), ('Pershing Square (Ackman)', 1336528), ('Scion Asset Mgmt (Burry)', 1649339),
+         ('Duquesne Family Office (Druckenmiller)', 1536411), ('Soros Fund Management', 1029160), ('Tiger Global', 1167483),
+         ('Third Point (Loeb)', 1040273), ('Appaloosa (Tepper)', 1656456), ('Point72 (Cohen)', 1603466),
+         ('Coatue Management', 1135730), ('ARK Investment', 1697748), ('Vanguard Group', 102909), ('BlackRock', 1364742)]
+
+def parse_infotable(xml_bytes):
+    root = ET.fromstring(xml_bytes)
+    agg = {}
+    for el in root.iter():
+        if el.tag.split('}')[-1] != 'infoTable': continue
+        d = {c.tag.split('}')[-1]: c for c in el}
+        name = (d['nameOfIssuer'].text or '').strip()
+        cusip = (d['cusip'].text or '').strip()
+        val = float((d['value'].text or '0').replace(',', ''))
+        sh = 0.0
+        sp = d.get('shrsOrPrnAmt')
+        if sp is not None:
+            for c in sp:
+                if c.tag.split('}')[-1] == 'sshPrnamt': sh = float(c.text or 0)
+        pc = d.get('putCall'); pcv = (pc.text or '').strip() if pc is not None else ''
+        key = (cusip, pcv)
+        a = agg.setdefault(key, {'name': name, 'cusip': cusip, 'putCall': pcv, 'value': 0.0, 'shares': 0.0})
+        a['value'] += val; a['shares'] += sh
+    return agg
+
+def fund_13f(cik):
+    def go():
+        sub = json.loads(sec_get(f'https://data.sec.gov/submissions/CIK{cik:010d}.json'))
+        rec = sub['filings']['recent']
+        filings = [(rec['filingDate'][i], rec['accessionNumber'][i], rec['reportDate'][i]) for i, f in enumerate(rec['form']) if f == '13F-HR'][:2]
+        res = []
+        for fdate, acc, rdate in filings:
+            nodash = acc.replace('-', '')
+            idx = json.loads(sec_get(f'https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/index.json'))
+            files = [i['name'] for i in idx['directory']['item'] if i['name'].lower().endswith('.xml') and 'primary_doc' not in i['name'].lower()]
+            tbl = None
+            for fn in files:
+                try:
+                    t = sec_get(f'https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{fn}', raw=True)
+                    if b'infoTable' in t or b'informationTable' in t: tbl = t; break
+                except Exception: pass
+            if tbl is None: continue
+            res.append({'filed': fdate, 'period': rdate, 'acc': acc, 'agg': parse_infotable(tbl)})
+        if not res: raise RuntimeError('no 13F table')
+        cur = res[0]; prev = res[1] if len(res) > 1 else None
+        total = sum(a['value'] for a in cur['agg'].values()) or 1
+        rows = []
+        for k, a in cur['agg'].items():
+            pa = prev['agg'].get(k) if prev else None
+            ps = pa['shares'] if pa else 0
+            if prev is None: act = ''
+            elif pa is None: act = 'NEW'
+            elif a['shares'] > ps * 1.01: act = 'ADD'
+            elif a['shares'] < ps * 0.99: act = 'REDUCE'
+            else: act = 'HOLD'
+            chg = ((a['shares'] - ps) / ps * 100) if ps else None
+            rows.append({'name': a['name'], 'cusip': a['cusip'], 'putCall': a['putCall'], 'value': a['value'], 'shares': a['shares'],
+                         'weight': a['value'] / total * 100, 'action': act, 'chgPct': chg})
+        rows.sort(key=lambda r: -r['value'])
+        sold = []
+        if prev:
+            for k, a in prev['agg'].items():
+                if k not in cur['agg']: sold.append({'name': a['name'], 'value': a['value'], 'shares': a['shares']})
+            sold.sort(key=lambda r: -r['value'])
+        return {'cik': cik, 'filed': cur['filed'], 'period': cur['period'], 'prevPeriod': prev['period'] if prev else None,
+                'total': total, 'positions': len(rows), 'top': rows[:40], 'sold': sold[:10]}
+    return cached(f'13f:{cik}', 6 * 3600, go)
+
+CONCEPTS = {
+    'revenue': (['Revenues', 'RevenueFromContractWithCustomerExcludingAssessedTax', 'SalesRevenueNet', 'RevenueFromContractWithCustomerIncludingAssessedTax'], 'flow', 'USD'),
+    'grossProfit': (['GrossProfit'], 'flow', 'USD'),
+    'operatingIncome': (['OperatingIncomeLoss'], 'flow', 'USD'),
+    'netIncome': (['NetIncomeLoss', 'ProfitLoss'], 'flow', 'USD'),
+    'epsDiluted': (['EarningsPerShareDiluted'], 'flow', 'USD/shares'),
+    'operatingCashFlow': (['NetCashProvidedByUsedInOperatingActivities'], 'flow', 'USD'),
+    'capex': (['PaymentsToAcquirePropertyPlantAndEquipment'], 'flow', 'USD'),
+    'assets': (['Assets'], 'inst', 'USD'),
+    'liabilities': (['Liabilities'], 'inst', 'USD'),
+    'equity': (['StockholdersEquity'], 'inst', 'USD'),
+    'cash': (['CashAndCashEquivalentsAtCarryingValue'], 'inst', 'USD'),
+    'sharesOut': (['WeightedAverageNumberOfDilutedSharesOutstanding'], 'flow', 'shares'),
+}
+
+def financials(sym):
+    sym = sym.upper()
+    def go():
+        t = sec_tickers().get(sym) or sec_tickers().get(sym.replace('.', '-'))
+        if not t: raise RuntimeError('ticker not found in SEC list (ETFs/foreign issuers have no 10-K)')
+        cik, title = t
+        facts = json.loads(sec_get(f'https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json'))['facts'].get('us-gaap', {})
+        years = {}
+        for field, (names, kind, unit) in CONCEPTS.items():
+            best = {}
+            for nm in names:
+                f = facts.get(nm)
+                if not f: continue
+                for e in f['units'].get(unit, []):
+                    if e.get('form') not in ('10-K', '10-K/A') or e.get('fp') != 'FY': continue
+                    end = e['end']
+                    if kind == 'flow':
+                        try:
+                            days = (datetime.strptime(end, '%Y-%m-%d') - datetime.strptime(e['start'], '%Y-%m-%d')).days
+                        except Exception: continue
+                        if not (340 <= days <= 380): continue
+                    key = end[:4] if int(end[5:7]) >= 3 else str(int(end[:4]) - 1)  # fiscal-year label
+                    prev = best.get(key)
+                    if prev is None or (e['filed'], nm == names[0]) >= (prev[0], prev[2]): best[key] = (e['filed'], e['val'], nm == names[0], end)
+            for y, (_, v, _, end) in best.items():
+                years.setdefault(y, {'year': y})[field] = v
+                years[y]['end'] = end
+        rows = [years[y] for y in sorted(years)][-21:]
+        for r in rows:
+            if r.get('revenue') and r.get('grossProfit') is not None: r['grossMargin'] = r['grossProfit'] / r['revenue'] * 100
+            if r.get('revenue') and r.get('operatingIncome') is not None: r['operatingMargin'] = r['operatingIncome'] / r['revenue'] * 100
+            if r.get('revenue') and r.get('netIncome') is not None: r['netMargin'] = r['netIncome'] / r['revenue'] * 100
+            if r.get('operatingCashFlow') is not None and r.get('capex') is not None: r['freeCashFlow'] = r['operatingCashFlow'] - r['capex']
+        return {'symbol': sym, 'name': title, 'cik': cik, 'rows': rows, 'source': 'SEC EDGAR XBRL (10-K annual data)'}
+    return cached('fin:' + sym, 12 * 3600, go)
+
+# ---------------------------------------------------------------- Congress (House PTR index + PDFs)
+def house_ptr_index(year):
+    def go():
+        z = zipfile.ZipFile(io.BytesIO(http_get(f'https://disclosures-clerk.house.gov/public_disc/financial-pdfs/{year}FD.zip', raw=True)))
+        x = z.read(f'{year}FD.xml').decode('utf-8', 'replace')
+        rows = []
+        for m in re.findall(r'<Member>(.*?)</Member>', x, re.S):
+            g = lambda t: (re.search(f'<{t}>(.*?)</{t}>', m, re.S) or [0, ''])[1].strip()
+            if g('FilingType') != 'P': continue
+            try: fd = datetime.strptime(g('FilingDate'), '%m/%d/%Y')
+            except Exception: continue
+            rows.append({'name': f"{g('Prefix')} {g('First')} {g('Last')} {g('Suffix')}".replace('  ', ' ').strip(), 'state': g('StateDst'),
+                         'filed': fd.strftime('%Y-%m-%d'), 'docId': g('DocID'), 'year': year,
+                         'pdf': f"https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/{year}/{g('DocID')}.pdf"})
+        rows.sort(key=lambda r: r['filed'], reverse=True)
+        return rows
+    return cached(f'house:{year}', 3600, go)
+
+TXN_RE = re.compile(r'\s(P|S|S \(partial\)|E)\s+(\d\d/\d\d/\d{4})\s+(\d\d/\d\d/\d{4})\s+(\$[\d,]+(?:\s*-)?(?:\s*\$[\d,]+)?)')
+
+def parse_ptr(doc):
+    def go():
+        pdf = http_get(doc['pdf'], raw=True, timeout=30)
+        with tempfile.NamedTemporaryFile(suffix='.pdf') as f:
+            f.write(pdf); f.flush()
+            txt = subprocess.run(['pdftotext', '-layout', f.name, '-'], capture_output=True, text=True, timeout=30).stdout
+        lines = txt.split('\n'); out = []
+        for i, ln in enumerate(lines):
+            m = TXN_RE.search(ln)
+            if not m: continue
+            asset = ln[:m.start()].strip()
+            asset = re.sub(r'^(SP|DC|JT)\s+', '', asset)
+            j = i + 1; amount = m.group(4)
+            if amount.rstrip().endswith('-') and j < len(lines):
+                mm = re.search(r'\$[\d,]+', lines[j]); 
+                if mm: amount += ' ' + mm.group(0)
+            k = i - 1
+            while k >= 0 and lines[k].strip() and not TXN_RE.search(lines[k]) and i - k < 3:
+                asset = lines[k].strip() + ' ' + asset; k -= 1
+            for kk in range(i + 1, min(i + 3, len(lines))):
+                s = lines[kk].strip()
+                if not s or TXN_RE.search(lines[kk]) or s.startswith(('F', 'S ')) and ':' in s: break
+                if re.match(r'^[A-Za-z0-9\(\)\[\]\.,&\- /]+$', s) and '$' not in s: asset += ' ' + s
+            tk = re.search(r'\(([A-Z][A-Z\.\-]{0,5})\)', asset)
+            out.append({'asset': re.sub(r'\s+', ' ', asset)[:110], 'ticker': tk.group(1) if tk else None,
+                        'type': {'P': 'Purchase', 'S': 'Sale', 'S (partial)': 'Sale (partial)', 'E': 'Exchange'}[m.group(1)],
+                        'txDate': m.group(2), 'notified': m.group(3), 'amount': amount.strip().rstrip('-').strip()})
+        return out
+    return cached('ptr:' + doc['docId'], 86400, go)
+
+def congress_recent(n=25):
+    year = datetime.now().year
+    idx = house_ptr_index(year)
+    if len(idx) < n: idx = idx + house_ptr_index(year - 1)
+    res = []
+    for d in idx[:n]:
+        try: tx = parse_ptr(d)
+        except Exception: tx = []
+        res.append({**d, 'transactions': tx})
+    return res
+
+# ---------------------------------------------------------------- snapshot / technicals ("rule-based", not AI)
+def technicals(sym):
+    h = get_history(sym, 500)
+    c = [r['c'] for r in h if r['c']]
+    if len(c) < 60: raise RuntimeError('not enough history')
+    def sma_n(n): return sum(c[-n:]) / n if len(c) >= n else None
+    gains = [max(0, c[i] - c[i - 1]) for i in range(len(c) - 14, len(c))]
+    losses = [max(0, c[i - 1] - c[i]) for i in range(len(c) - 14, len(c))]
+    ag, al = sum(gains) / 14, sum(losses) / 14
+    rsi = 100 - 100 / (1 + ag / al) if al else 100
+    last = c[-1]; s20, s50, s200 = sma_n(20), sma_n(50), sma_n(200)
+    hi, lo = max(c[-252:]), min(c[-252:])
+    def ret(n): return (last / c[-n - 1] - 1) * 100 if len(c) > n else None
+    score = 0; notes = []
+    if s50 and last > s50: score += 1; notes.append('Price above 50-day average')
+    elif s50: score -= 1; notes.append('Price below 50-day average')
+    if s200 and last > s200: score += 1; notes.append('Price above 200-day average')
+    elif s200: score -= 1; notes.append('Price below 200-day average')
+    if s50 and s200 and s50 > s200: score += 1; notes.append('50-day above 200-day (uptrend structure)')
+    elif s50 and s200: score -= 1; notes.append('50-day below 200-day (downtrend structure)')
+    if rsi > 70: notes.append(f'RSI {rsi:.0f}: overbought zone')
+    elif rsi < 30: notes.append(f'RSI {rsi:.0f}: oversold zone')
+    else: notes.append(f'RSI {rsi:.0f}: neutral')
+    notes.append(f'{(last - lo) / (hi - lo) * 100:.0f}% of 52-week range')
+    verdict = 'Bullish' if score >= 2 else 'Bearish' if score <= -2 else 'Neutral'
+    return {'symbol': sym.upper(), 'last': last, 'sma20': s20, 'sma50': s50, 'sma200': s200, 'rsi14': rsi, 'hi52': hi, 'lo52': lo,
+            'ret1m': ret(21), 'ret3m': ret(63), 'ret6m': ret(126), 'ret1y': ret(252), 'score': score, 'verdict': verdict, 'notes': notes}
+
+# ---------------------------------------------------------------- futures (CNBC contract symbols)
+def _third_friday(y, m):
+    d = datetime(y, m, 1)
+    d += timedelta(days=(4 - d.weekday()) % 7)
+    return d + timedelta(days=14)
+
+def fut_symbol(root):
+    """Front quarterly contract (H,M,U,Z); rolls 8 days before expiry like CME index futures."""
+    codes = {3: 'H', 6: 'M', 9: 'U', 12: 'Z'}
+    now = datetime.now(); y = now.year
+    for yy in (y, y + 1):
+        for m in (3, 6, 9, 12):
+            if _third_friday(yy, m) - timedelta(days=8) > now:
+                return f'{root}{codes[m]}{str(yy)[2:]}'
+FUT_NAMES = {'ES': 'E-mini S&P 500', 'NQ': 'E-mini Nasdaq-100', 'YM': 'E-mini Dow', 'RTY': 'E-mini Russell 2000'}
+
+# ---------------------------------------------------------------- stock screener (Nasdaq screener, all US listings)
+def screener_all():
+    def go():
+        d = nasdaq('/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true')
+        rows = (d.get('data') or {}).get('rows') or []
+        out = []
+        for r in rows:
+            last = num(r.get('lastsale')); 
+            if last is None: continue
+            out.append({'s': r['symbol'], 'n': (r.get('name') or '').replace(' Common Stock', '').replace(' Class A', ''), 'p': last,
+                        'c': num(r.get('netchange')), 'cp': num(r.get('pctchange')), 'v': num(r.get('volume'), 0), 'mc': num(r.get('marketCap')),
+                        'sec': r.get('sector') or '', 'ind': r.get('industry') or '', 'ctry': r.get('country') or '', 'ipo': r.get('ipoyear') or ''})
+        return out
+    return cached('screener:all', 120, go)
+
+# ---------------------------------------------------------------- Market internals (own build from S&P 500 + Nasdaq-100 quotes)
+def sp500_list():
+    path = os.path.join(ROOT, 'data', 'sp500.json')
+    def go():
+        x = http_get('https://en.wikipedia.org/wiki/List_of_S%26P_500_companies', timeout=30)
+        rows = re.findall(r'<tr id="[^"]+">\s*<td[^>]*><a[^>]*>([A-Z\.\-]+)</a></td>\s*<td[^>]*>(?:<a[^>]*>)?([^<]+)(?:</a>)?</td>\s*<td[^>]*>([^<]+)</td>', x)
+        if len(rows) < 400: raise RuntimeError('S&P 500 constituent list parse failed')
+        out = [{'s': s.replace('-', '.'), 'n': unescape(n), 'sec': unescape(sec)} for s, n, sec in rows]
+        with open(path, 'w') as f: json.dump({'ts': time.time(), 'rows': out}, f)
+        return out
+    try:
+        return cached('sp500list', 86400, go)
+    except Exception:
+        if os.path.exists(path):  # last good list from disk (constituents change rarely)
+            return json.load(open(path))['rows']
+        raise
+
+def ndx_list():
+    def go():
+        d = nasdaq('/api/quote/list-type/nasdaq100')
+        return [r['symbol'] for r in ((d.get('data') or {}).get('data') or {}).get('rows', [])]
+    return cached('ndxlist', 86400, go)
+
+def _mcap(s):
+    if not s: return None
+    m = re.match(r'^([\d\.]+)([TBM]?)$', str(s).replace(',', ''))
+    if not m: return None
+    return float(m.group(1)) * {'T': 1e12, 'B': 1e9, 'M': 1e6, '': 1}[m.group(2)]
+
+def _quote_batches(symbols, size=60):
+    from concurrent.futures import ThreadPoolExecutor
+    chunks = [symbols[i:i + size] for i in range(0, len(symbols), size)]
+    out = {}
+    with ThreadPoolExecutor(6) as ex:
+        for part in ex.map(lambda c: get_quotes(c), chunks): out.update(part)
+    return out
+
+DMA_STATE = {'ready': 0, 'total': 0, 'running': False, 'date': None, 'data': {}}
+def _dma_path(): return os.path.join(ROOT, 'data', 'dma.json')
+
+def dma_worker(symbols):
+    if DMA_STATE['running']: return
+    DMA_STATE['running'] = True; DMA_STATE['total'] = len(symbols)
+    from concurrent.futures import ThreadPoolExecutor
+    today = datetime.now().strftime('%Y-%m-%d')
+    def one(s):
+        try:
+            h = get_history(s, 420); c = [r['c'] for r in h if r['c']]
+            if len(c) < 60: return s, None
+            s50 = sum(c[-50:]) / 50; s200 = sum(c[-200:]) / 200 if len(c) >= 200 else None
+            DMA_STATE['ready'] += 1
+            return s, [s50, s200, c[-1], h[-1]['d']]
+        except Exception: return s, None
+    try:
+        DMA_STATE['ready'] = 0
+        with ThreadPoolExecutor(5) as ex: res = dict(ex.map(one, symbols))
+        data = {k: v for k, v in res.items() if v}
+        if len(data) > len(symbols) * 0.6:
+            DMA_STATE['data'] = data; DMA_STATE['date'] = today
+            with open(_dma_path(), 'w') as f: json.dump({'date': today, 'data': data}, f)
+    finally:
+        DMA_STATE['running'] = False
+
+def dma_data(symbols):
+    today = datetime.now().strftime('%Y-%m-%d')
+    if not DMA_STATE['data'] and os.path.exists(_dma_path()):
+        try:
+            j = json.load(open(_dma_path())); DMA_STATE['data'] = j['data']; DMA_STATE['date'] = j['date']
+        except Exception: pass
+    if DMA_STATE['date'] != today and not DMA_STATE['running']:
+        threading.Thread(target=dma_worker, args=(symbols,), daemon=True).start()
+    return DMA_STATE['data'], DMA_STATE['date']
+
+def compute_internals():
+    cons = sp500_list(); secmap = {c['s']: c['sec'] for c in cons}
+    symbols = sorted(set(secmap) | set(ndx_list()))
+    q = _quote_batches(symbols)
+    dma, dma_date = dma_data(symbols)
+    rows = []
+    for s in symbols:
+        x = q.get(s) or q.get(s.replace('.', '-'))
+        if not x or x.get('last') is None or x.get('prevClose') in (None, 0): continue
+        rows.append((s, x))
+    if len(rows) < 300: raise RuntimeError(f'only {len(rows)} quotes returned')
+    adv = dec = unch = 0; upv = dnv = 0.0; nh = nl = nh2 = nl2 = 0; above_open = n_open = 0
+    a50 = n50 = a200 = n200 = 0
+    sectors = {}; times = []; status = {}
+    movers = []
+    for s, x in rows:
+        ch = x['last'] - x['prevClose']; vol = num(x.get('volume'), 0) if not isinstance(x.get('volume'), str) else _vol(x.get('volume'))
+        if ch > 0: adv += 1; upv += vol
+        elif ch < 0: dec += 1; dnv += vol
+        else: unch += 1
+        if x.get('yrHigh') and x['last'] >= x['yrHigh'] * 0.999: nh += 1
+        if x.get('yrLow') and x['last'] <= x['yrLow'] * 1.001: nl += 1
+        if x.get('yrHigh') and x['last'] >= x['yrHigh'] * 0.98: nh2 += 1
+        if x.get('yrLow') and x['last'] <= x['yrLow'] * 1.02: nl2 += 1
+        if x.get('open'): n_open += 1; above_open += 1 if x['last'] > x['open'] else 0
+        d = dma.get(s)
+        if d:
+            n50 += 1; a50 += 1 if x['last'] > d[0] else 0
+            if d[1]: n200 += 1; a200 += 1 if x['last'] > d[1] else 0
+        sec = secmap.get(s, 'Other (NDX only)')
+        e = sectors.setdefault(sec, {'sector': sec, 'adv': 0, 'dec': 0, 'n': 0, 'sum': 0.0})
+        e['n'] += 1; e['sum'] += ch / x['prevClose'] * 100; e['adv'] += 1 if ch > 0 else 0; e['dec'] += 1 if ch < 0 else 0
+        if x.get('time'): times.append(x['time'])
+        status[x.get('mktStatus')] = status.get(x.get('mktStatus'), 0) + 1
+        movers.append({'s': s, 'cp': ch / x['prevClose'] * 100, 'n': secmap.get(s)})
+    n = len(rows)
+    ad = adv / dec if dec else None; ud = upv / dnv if dnv else None
+    trin = (ad / ud) if (ad and ud) else None
+    movers.sort(key=lambda m: m['cp'])
+    for e in sectors.values(): e['avg'] = e['sum'] / e['n']
+    return {'asOf': datetime.now().isoformat(timespec='seconds'), 'universe': n, 'adv': adv, 'dec': dec, 'unch': unch, 'advPct': adv / n * 100,
+            'adLine': adv - dec, 'upVol': upv, 'downVol': dnv, 'upDownVol': ud, 'trin': trin, 'newHighs': nh, 'newLows': nl, 'near52High': nh2, 'near52Low': nl2,
+            'aboveOpenPct': (above_open / n_open * 100) if n_open else None,
+            'above50Pct': (a50 / n50 * 100) if n50 else None, 'above200Pct': (a200 / n200 * 100) if n200 else None, 'dmaCovered': n50, 'dmaDate': dma_date,
+            'dmaProgress': {'ready': DMA_STATE['ready'], 'total': DMA_STATE['total'], 'running': DMA_STATE['running']},
+            'sectors': sorted(sectors.values(), key=lambda e: -e['avg']), 'topUp': movers[-8:][::-1], 'topDown': movers[:8],
+            'latestQuoteTime': max(times) if times else None, 'marketStatus': status}
+
+def _vol(s):
+    s = str(s or '').replace(',', '').strip()
+    m = re.match(r'^([\d\.]+)([KMB]?)$', s)
+    return float(m.group(1)) * {'K': 1e3, 'M': 1e6, 'B': 1e9, '': 1}[m.group(2)] if m else 0.0
+
+def internals_cached():
+    return cached('internals', 20, compute_internals)
+
+def heatmap_data():
+    def go():
+        cons = sp500_list(); secmap = {c['s']: (c['sec'], c['n']) for c in cons}
+        q = _quote_batches(sorted(secmap))
+        out = []
+        for s, (sec, nm) in secmap.items():
+            x = q.get(s) or q.get(s.replace('.', '-'))
+            if not x or x.get('last') is None or not _mcap(x.get('mktCap')): continue  # no market cap -> no tile (never invent a size)
+            out.append({'s': s, 'n': nm, 'sec': sec, 'cp': x.get('changePct'), 'p': x['last'], 'mc': _mcap(x.get('mktCap')), 't': x.get('time')})
+        if len(out) < 300: raise RuntimeError('too few quotes')
+        return out
+    return cached('heatmap', 20, go)
+
+# intraday series (built by the server during the session; one sample / 60 s while the market is open)
+SERIES_LOCK = threading.Lock()
+def _series_path(day): return os.path.join(ROOT, 'data', f'internals-{day}.json')
+
+def _market_open(d):
+    st = d.get('marketStatus') or {}
+    tot = sum(st.values()) or 1
+    return st.get('REG_MKT', 0) / tot > 0.5
+
+def sample_internals():
+    d = compute_internals()
+    lt = d.get('latestQuoteTime') or ''
+    day = lt[:10] if lt else datetime.now().strftime('%Y-%m-%d')
+    opened = _market_open(d)
+    path = _series_path(day)
+    with SERIES_LOCK:
+        j = json.load(open(path)) if os.path.exists(path) else {'day': day, 'samples': []}
+        if opened or not j['samples']:  # while closed keep one closing snapshot so the chart is not empty
+            if not j['samples'] or opened:
+                j['samples'].append({'t': time.time(), 'open': opened, 'adv': d['adv'], 'dec': d['dec'], 'advPct': d['advPct'], 'upDownVol': d['upDownVol'], 'trin': d['trin'],
+                                     'nh': d['newHighs'], 'nl': d['newLows'], 'a50': d['above50Pct'], 'a200': d['above200Pct'], 'aOpen': d['aboveOpenPct'], 'adLine': d['adLine']})
+                with open(path, 'w') as f: json.dump(j, f)
+    return d
+
+def sampler_loop():
+    time.sleep(3)
+    while True:
+        try: sample_internals()
+        except Exception as e:
+            if os.environ.get('VERBOSE'): print('sampler error', e)
+        time.sleep(60)
+
+def internals_history():
+    files = sorted(f for f in os.listdir(os.path.join(ROOT, 'data')) if f.startswith('internals-'))
+    if not files: return {'day': None, 'samples': []}
+    return json.load(open(os.path.join(ROOT, 'data', files[-1])))
+
+# ---------------------------------------------------------------- Liquidity gauge (Fed WALCL - TGA - RRP)
+def fred_series(sid, start):
+    txt = http_get(f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start}', timeout=10)
+    out = []
+    for ln in txt.strip().split('\n')[1:]:
+        p = ln.split(',')
+        if len(p) == 2 and num(p[1]) is not None: out.append((p[0], num(p[1])))
+    if not out: raise RuntimeError('empty FRED series ' + sid)
+    return out
+
+def h41_week(release):  # release: datetime of the Thursday release
+    url = f'https://www.federalreserve.gov/releases/h41/{release:%Y%m%d}/'
+    x = http_get(url, timeout=25)
+    for m in re.finditer(r'<tr[^>]*>(.*?)</tr>', x, re.S):
+        row = m.group(1)
+        if 't7r' in row and re.search(r'Total\s+assets', row):
+            txt = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', row))
+            nums = re.findall(r'\d[\d,]{4,}', txt)
+            if nums: return (release - timedelta(days=1)).strftime('%Y-%m-%d'), float(nums[0].replace(',', '')) / 1000.0
+    raise RuntimeError('H.4.1 total assets not found ' + url)
+
+def liquidity_official(weeks=60):
+    from concurrent.futures import ThreadPoolExecutor
+    today = datetime.now()
+    thu = today - timedelta(days=(today.weekday() - 3) % 7)
+    rel = [thu - timedelta(days=7 * i) for i in range(weeks)]
+    def one(r):
+        for d in (r, r + timedelta(days=1), r - timedelta(days=1)):  # holiday weeks shift the release
+            try: return h41_week(d)
+            except Exception: pass
+        return None
+    with ThreadPoolExecutor(6) as ex: walcl = [w for w in ex.map(one, rel) if w]
+    walcl = sorted(set(walcl))
+    start = (today - timedelta(days=weeks * 7 + 10)).strftime('%Y-%m-%d')
+    tga = []
+    page = 1
+    while page <= 6:
+        u = ('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?'
+             f'filter=record_date:gte:{start}&sort=-record_date&page%5Bsize%5D=400&page%5Bnumber%5D={page}')
+        d = jget(u); rows = d.get('data') or []
+        for r in rows:
+            if 'Treasury General Account (TGA) Closing Balance' in r['account_type'] or r['account_type'].startswith('Federal Reserve Account'):
+                v = num(r.get('open_today_bal')) if num(r.get('open_today_bal')) is not None else num(r.get('close_today_bal'))
+                if v is not None and 'TGA' in r['account_type']: tga.append((r['record_date'], v / 1000.0))
+        if len(rows) < 400: break
+        page += 1
+    rrp = []
+    d = jget(f'https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json?startDate={start}&endDate={today:%Y-%m-%d}')
+    byday = {}
+    for op in (d.get('repo') or {}).get('operations', []):
+        if op.get('operationType') == 'Reverse Repo' and op.get('totalAmtAccepted') is not None:
+            byday[op['operationDate']] = byday.get(op['operationDate'], 0) + op['totalAmtAccepted'] / 1e9
+    rrp = sorted(byday.items())
+    return walcl, sorted(tga), rrp
+
+def _asof(series, date):
+    best = None
+    for d, v in series:
+        if d <= date: best = v
+        else: break
+    return best
+
+def liquidity():
+    today = datetime.now(); start = (today - timedelta(days=400)).strftime('%Y-%m-%d')
+    source = 'FRED (WALCL, WTREGEN, RRPONTTLD)'
+    try:
+        walcl = [(d, v / 1000.0) for d, v in fred_series('WALCL', start)]
+        tga_raw = fred_series('WTREGEN', start); tga = [(d, v / 1000.0 if v > 20000 else v) for d, v in tga_raw]
+        rrp = fred_series('RRPONTTLD', start)
+        sid = 'fred'
+    except Exception as e:
+        source = 'Fed H.4.1 (Total assets = WALCL) + US Treasury Daily Treasury Statement (TGA) + NY Fed reverse-repo operations (FRED không truy cập được từ máy này)'
+        sid = 'official'; walcl, tga, rrp = liquidity_official()
+    spx = get_history('SPY', 420)
+    rows = []
+    for d, w in walcl:
+        t = _asof(tga, d); r = _asof(rrp, d) or 0.0
+        if t is None: continue
+        px = None
+        for h in spx:
+            if h['d'] <= d: px = h['c']
+            else: break
+        rows.append({'d': d, 'walcl': w, 'tga': t, 'rrp': r, 'net': w - t - r, 'spy': px})
+    if len(rows) < 8: raise RuntimeError('not enough overlapping liquidity data')
+    last = rows[-1]; prev4 = rows[-5] if len(rows) >= 5 else rows[0]
+    return {'source': source, 'sourceId': sid, 'rows': rows, 'latest': last, 'chg4w': last['net'] - prev4['net'], 'units': 'USD billions',
+            'latestTga': tga[-1], 'latestRrp': rrp[-1] if rrp else None}
+
+# ---------------------------------------------------------------- Earnings analysis (own build: SEC XBRL + Nasdaq + 8-K)
+def sec_facts(cik):
+    return cached(f'facts:{cik}', 6 * 3600, lambda: json.loads(sec_get(f'https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json'))['facts'].get('us-gaap', {}))
+
+def _dd(a, b): return (datetime.strptime(b, '%Y-%m-%d') - datetime.strptime(a, '%Y-%m-%d')).days
+
+def quarterly_series(facts, names, unit='USD', derive_q4=True):
+    """Return {end: value} for single quarters; Q4 derived as FY minus Q1..Q3."""
+    q, fy = {}, {}
+    for nm in names:
+        f = facts.get(nm)
+        if not f: continue
+        qn = {}
+        for e in f['units'].get(unit, []):
+            if e.get('form') not in ('10-Q', '10-K', '10-Q/A', '10-K/A') or 'start' not in e: continue
+            d = _dd(e['start'], e['end'])
+            if 80 <= d <= 100:
+                if e['end'] not in qn or e['filed'] >= qn[e['end']][0]: qn[e['end']] = (e['filed'], e['val'], e['start'])  # latest filing wins (split-adjusted)
+            elif 340 <= d <= 380 and e['form'].startswith('10-K'):
+                if e['end'] not in fy or e['filed'] >= fy[e['end']][0]: fy[e['end']] = (e['filed'], e['start'], e['val'])
+        for k, v in qn.items(): q.setdefault(k, v)  # merge concepts (companies switch tags over the years)
+    out = {k: v[1] for k, v in q.items()}
+    for e, (_f, s, v) in (fy.items() if derive_q4 else []):
+        inside = [(k, val[1]) for k, val in q.items() if val[2] >= s and k < e and k > s]
+        if len(inside) == 3 and e not in out: out[e] = v - sum(x[1] for x in inside)
+    return out
+
+def vn(x, d=1): return f'{x:.{d}f}'.replace('.', ',')
+def _fmt_pct(v, d=1): return ('+' if v > 0 else '') + f'{v:.{d}f}%'.replace('.', ',')
+def _fmt_b(v):
+    a = abs(v)
+    return (f'{v / 1e9:.2f} tỷ USD' if a >= 1e9 else f'{v / 1e6:.0f} triệu USD').replace('.', ',')
+
+def er_8k_list(cik, n=8):
+    sub = cached(f'sub:{cik}', 3600, lambda: json.loads(sec_get(f'https://data.sec.gov/submissions/CIK{cik:010d}.json')))
+    r = sub['filings']['recent']; out = []
+    for i, f in enumerate(r['form']):
+        if f == '8-K' and '2.02' in (r['items'][i] or '').split(','):
+            out.append({'date': r['filingDate'][i], 'acc': r['accessionNumber'][i], 'doc': r['primaryDocument'][i], 'accepted': r.get('acceptanceDateTime', [''] * len(r['form']))[i]})
+        if len(out) >= n: break
+    return out
+
+def press_release(cik, acc):
+    def go():
+        nodash = acc.replace('-', '')
+        page = sec_get(f'https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{acc}-index.html')
+        m = re.search(r'EX-99\.1.{0,400}?<a href="([^"]+)"', page, re.S)
+        pick = []
+        if m: pick = [m.group(1).split('/')[-1]]
+        else:
+            m2 = re.findall(r'<a href="(/Archives/[^"]+\.htm)"', page); pick = [x.split('/')[-1] for x in m2[1:2]]
+        if not pick: raise RuntimeError('no press release doc')
+        html = sec_get(f'https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{pick[0]}')
+        html = re.sub(r'<(script|style)[^>]*>.*?</\1>', ' ', html, flags=re.S | re.I)
+        txt = unescape(re.sub(r'<[^>]+>', ' ', re.sub(r'</(p|div|tr|li|h\d)>', '\n', html)))
+        txt = re.sub(r'[ \t\xa0]+', ' ', txt); txt = re.sub(r'\n\s*\n+', '\n', txt)
+        return {'url': f'https://www.sec.gov/Archives/edgar/data/{cik}/{nodash}/{pick[0]}', 'text': txt[:60000]}
+    return cached('pr:' + acc, 86400, go)
+
+KEY_RE = re.compile(r'(record|guidance|outlook|expect|forecast|anticipate|revenue (?:was|is|of|for)|net income|earnings per|data center|gross margin|operating (?:income|margin)|free cash flow|repurchase|dividend)', re.I)
+def press_points(text, limit=6):
+    pts = []; out_idx = text.lower().find('outlook')
+    sents = re.split(r'(?<=[\.\!])\s+(?=[A-Z$])', text.replace('\n', ' '))
+    for s in sents:
+        s = s.strip()
+        if 50 < len(s) < 320 and KEY_RE.search(s) and re.search(r'[\$%\d]', s) and not re.search(r'forward-looking|safe harbor|undue reliance|SEC filings|Item \d', s, re.I):
+            if s not in pts: pts.append(s)
+        if len(pts) >= limit: break
+    outlook = None
+    if out_idx >= 0:
+        seg = re.sub(r'\s+', ' ', text[out_idx:out_idx + 700])
+        outlook = seg[:520]
+    return pts, outlook
+
+def price_reaction(sym, date, accepted):
+    h = get_history(sym, 900)
+    if not h: return None
+    ds = [r['d'] for r in h]
+    after = False
+    if accepted and 'T' in accepted:
+        try:
+            hh = int(accepted[11:13]); mm = int(accepted[14:16])
+            et_h = hh - 5  # acceptanceDateTime is UTC-ish; EDT/EST handled approximately (4-5h)
+            after = (hh - 4) * 60 + mm >= 16 * 60 or hh >= 21
+        except Exception: pass
+    i = next((k for k, d in enumerate(ds) if d >= date), None)
+    if i is None or i == 0: return None
+    if after:
+        if i + 1 >= len(h): return None
+        base, tgt, rd = h[i]['c'], h[i + 1]['c'], h[i + 1]['d']
+    else:
+        base, tgt, rd = h[i - 1]['c'], h[i]['c'], h[i]['d']
+    if not base or not tgt: return None
+    return {'reportDate': date, 'reactionDate': rd, 'timing': 'sau giờ đóng cửa' if after else 'trước/trong giờ giao dịch', 'pct': (tgt / base - 1) * 100}
+
+def er_analysis(sym):
+    sym = sym.upper()
+    t = sec_tickers().get(sym) or sec_tickers().get(sym.replace('.', '-'))
+    if not t: raise RuntimeError('Mã không có hồ sơ 10-K/10-Q tại SEC (ETF/ADR/công ty nước ngoài không hỗ trợ)')
+    cik, title = t
+    facts = sec_facts(cik)
+    ser = {k: quarterly_series(facts, names, unit, derive_q4=(k != 'eps')) for k, (names, unit) in {
+        'revenue': (['Revenues', 'RevenueFromContractWithCustomerExcludingAssessedTax', 'SalesRevenueNet', 'RevenueFromContractWithCustomerIncludingAssessedTax'], 'USD'),
+        'gross': (['GrossProfit'], 'USD'), 'op': (['OperatingIncomeLoss'], 'USD'), 'ni': (['NetIncomeLoss', 'ProfitLoss'], 'USD'),
+        'eps': (['EarningsPerShareDiluted'], 'USD/shares')}.items()}
+    ends = sorted(ser['revenue'])[-12:]
+    quarters = []
+    for i, e in enumerate(ends):
+        r = ser['revenue'].get(e); g = ser['gross'].get(e); o = ser['op'].get(e); n = ser['ni'].get(e); ep = ser['eps'].get(e)
+        q = {'end': e, 'revenue': r, 'gross': g, 'op': o, 'ni': n, 'eps': ep,
+             'grossM': (g / r * 100) if (g is not None and r) else None, 'opM': (o / r * 100) if (o is not None and r) else None, 'netM': (n / r * 100) if (n is not None and r) else None}
+        if i >= 4 and ser['revenue'].get(ends[i - 4]): q['revYoY'] = (r / ser['revenue'][ends[i - 4]] - 1) * 100 if r else None
+        if i >= 4 and ser['eps'].get(ends[i - 4]) and ep is not None and ser['eps'][ends[i - 4]] > 0: q['epsYoY'] = (ep / ser['eps'][ends[i - 4]] - 1) * 100
+        if i >= 1 and ser['revenue'].get(ends[i - 1]) and r: q['revQoQ'] = (r / ser['revenue'][ends[i - 1]] - 1) * 100
+        quarters.append(q)
+    quarters = quarters[-8:]
+    # consensus vs actual (Nasdaq / Zacks consensus) – EPS only; revenue consensus is not free
+    surprises = []
+    try:
+        d = nasdaq(f'/api/company/{sym}/earnings-surprise')
+        for r in (((d.get('data') or {}).get('earningsSurpriseTable') or {}).get('rows') or []):
+            surprises.append({'qtr': r.get('fiscalQtrEnd'), 'date': r.get('dateReported'), 'eps': r.get('eps'), 'est': num(r.get('consensusForecast')), 'surprise': num(r.get('percentageSurprise'))})
+    except Exception: pass
+    for q in quarters:  # EPS for derived Q4 (not in any 10-Q): use the company-reported EPS from the Nasdaq table when the month matches
+        if q['eps'] is None:
+            mon = datetime.strptime(q['end'], '%Y-%m-%d').strftime('%b %Y')
+            for s_ in surprises:
+                if s_['qtr'] == mon and s_['eps'] is not None: q['eps'] = num(s_['eps']); q['epsSrc'] = 'Nasdaq'
+    # 8-K item 2.02 history -> price reaction
+    k8 = er_8k_list(cik, 8); reactions = []
+    for k in k8:
+        try:
+            pr = price_reaction(sym, k['date'], k['accepted'])
+            if pr: pr['acc'] = k['acc']; reactions.append(pr)
+        except Exception: pass
+    pr_text, pts, outlook, pr_url, pr_date = None, [], None, None, None
+    if k8:
+        try:
+            p = press_release(cik, k8[0]['acc']); pts, outlook = press_points(p['text']); pr_url = p['url']; pr_date = k8[0]['date']
+        except Exception as e: pr_text = str(e)
+    nxt = None
+    try: nxt = ((get_quotes([sym]).get(sym) or {}).get('nextEarnings'))
+    except Exception: pass
+    pending = None
+    if k8 and quarters and _dd(quarters[-1]['end'], k8[0]['date']) > 45:
+        pending = f'Báo cáo mới nhất đã công bố ngày {k8[0]["date"]} (8-K) nhưng 10-Q của quý đó chưa được nộp lên SEC, nên bảng số liệu XBRL mới tới quý kết thúc {quarters[-1]["end"]}. Số liệu quý mới nhất xem ở trích đoạn thông cáo và bảng EPS thực tế/dự báo.'
+    summary = er_summary_vi(sym, title, quarters, surprises, reactions, bool(outlook or pts), nxt)
+    return {'symbol': sym, 'name': title, 'cik': cik, 'quarters': quarters, 'surprises': surprises, 'reactions': reactions,
+            'pressRelease': {'url': pr_url, 'filed': pr_date, 'points': pts, 'outlook': outlook, 'error': pr_text},
+            'nextEarnings': nxt, 'pendingQuarter': pending, 'summary': summary,
+            'sources': ['SEC EDGAR XBRL companyfacts (10-Q/10-K)', 'SEC EDGAR 8-K Item 2.02 / EX-99.1', 'Nasdaq earnings-surprise (consensus EPS do Zacks)', 'Nasdaq historical prices']}
+
+def er_summary_vi(sym, name, qs, sur, rx, has_pr, nxt):
+    L = []
+    if not qs: return ['Không đủ dữ liệu quý từ SEC để phân tích.']
+    q = qs[-1]
+    head = f'{sym} ({name}) – quý kết thúc {q["end"]}:'
+    parts = []
+    if q.get('revenue'): 
+        s = f'doanh thu {_fmt_b(q["revenue"])}'
+        if q.get('revYoY') is not None: s += f', {"tăng" if q["revYoY"] >= 0 else "giảm"} {abs(q["revYoY"]):.1f}% so với cùng kỳ'.replace('.', ',')
+        if q.get('revQoQ') is not None: s += f' và {"tăng" if q["revQoQ"] >= 0 else "giảm"} {abs(q["revQoQ"]):.1f}% so với quý trước'.replace('.', ',')
+        parts.append(s)
+    if q.get('eps') is not None: parts.append(f'EPS pha loãng {q["eps"]:.2f} USD'.replace('.', ',') + (f' ({_fmt_pct(q["epsYoY"])} YoY)' if q.get('epsYoY') is not None else ''))
+    if parts: L.append(head + ' ' + '; '.join(parts) + '.')
+    if sur:
+        s0 = sur[0]; beats = sum(1 for s in sur if (s['surprise'] or 0) > 0); n = len(sur)
+        if s0['surprise'] is not None and s0['est'] is not None:
+            L.append(f'Báo cáo gần nhất ({s0["date"]}): EPS thực tế (non-GAAP) {vn(num(s0["eps"]), 2)} so với dự báo đồng thuận {vn(s0["est"], 2)} → {"vượt" if s0["surprise"] > 0 else "hụt" if s0["surprise"] < 0 else "đúng"} kỳ vọng {vn(abs(s0["surprise"]), 1)}%.')
+        L.append(f'Trong {n} quý gần nhất có dữ liệu đồng thuận, công ty vượt dự báo EPS {beats}/{n} quý.')
+    m_now, m4 = q, (qs[-5] if len(qs) >= 5 else None)
+    mt = []
+    for key, lab in (('grossM', 'biên lợi nhuận gộp'), ('opM', 'biên lợi nhuận hoạt động'), ('netM', 'biên lợi nhuận ròng')):
+        if m_now.get(key) is not None and m4 and m4.get(key) is not None:
+            dl = m_now[key] - m4[key]
+            mt.append(f'{lab} {m_now[key]:.1f}% ({"+" if dl >= 0 else ""}{dl:.1f} điểm % so với cùng kỳ năm trước)'.replace('.', ','))
+    if mt: L.append('Xu hướng biên: ' + '; '.join(mt) + '.')
+    if len(qs) >= 4:
+        growth = [x.get('revYoY') for x in qs[-4:] if x.get('revYoY') is not None]
+        if len(growth) >= 3:
+            tr = 'đang tăng tốc' if growth[-1] > growth[0] + 1 else 'đang chậm lại' if growth[-1] < growth[0] - 1 else 'khá ổn định'
+            L.append(f'Tốc độ tăng trưởng doanh thu YoY {tr} (từ {vn(growth[0], 1)}% lên {vn(growth[-1], 1)}% trong {len(growth)} quý gần nhất).')
+    if rx:
+        r0 = rx[0]; avg = sum(abs(r['pct']) for r in rx) / len(rx); up = sum(1 for r in rx if r['pct'] > 0)
+        L.append(f'Phản ứng giá sau báo cáo gần nhất ({r0["reportDate"]}): {_fmt_pct(r0["pct"])} (tính theo phiên {r0["reactionDate"]}, báo cáo {r0["timing"]}). Trung bình {len(rx)} lần gần nhất biến động ±{vn(avg, 1)}%, tăng giá {up}/{len(rx)} lần.')
+    if has_pr: L.append('Thông cáo báo cáo lợi nhuận (8-K, EX-99.1) có phần triển vọng/hướng dẫn – xem trích đoạn bên dưới và đọc bản gốc trên SEC.')
+    else: L.append('Không đọc được triển vọng/hướng dẫn tự động từ 8-K gần nhất – hãy mở thông cáo gốc.')
+    if nxt: L.append(f'Lịch báo cáo tiếp theo (theo CNBC): {nxt}.')
+    L.append('Đây là bản tóm tắt tự động theo quy tắc từ dữ liệu công khai, không phải khuyến nghị đầu tư. Doanh thu dự báo đồng thuận không có nguồn miễn phí nên không so sánh được.')
+    return L
+
+
+# ---------------------------------------------------------------- freshness metadata (shown as badges in the UI)
+SRC = {  # path -> (source, class)  class: realtime | delayed | eod | daily | quarterly | news
+    '/api/quotes': ('CNBC quote service (Nasdaq/CTA last sale)', 'realtime'),
+    '/api/news': ('RSS: CNBC · MarketWatch · Seeking Alpha · Google News', 'news'),
+    '/api/og': ('Open Graph (publisher page)', 'news'),
+    '/api/search': ('Nasdaq symbol lookup', 'daily'),
+    '/api/history': ('Nasdaq historical prices', 'eod'),
+    '/api/technicals': ('Nasdaq historical prices (own calculation)', 'eod'),
+    '/api/earnings': ('Nasdaq earnings calendar (Zacks)', 'daily'),
+    '/api/screener': ('Nasdaq screener', 'delayed'),
+    '/api/screener/all': ('Nasdaq screener (all US listings)', 'delayed'),
+    '/api/gex': ('Nasdaq option chain (prices ~15 min delayed, open interest = prior close) + own Black-Scholes', 'delayed'),
+    '/api/flow': ('Nasdaq option chain (volume ~15 min delayed)', 'delayed'),
+    '/api/rrg': ('Nasdaq historical prices (own calculation)', 'eod'),
+    '/api/13f': ('SEC EDGAR 13F-HR', 'quarterly'),
+    '/api/13f/funds': ('SEC EDGAR', 'quarterly'),
+    '/api/financials': ('SEC EDGAR XBRL 10-K', 'quarterly'),
+    '/api/congress': ('US House Clerk PTR (PDF parsed)', 'daily'),
+    '/api/internals': ('Own build from CNBC quotes of S&P 500 + Nasdaq-100 members', 'realtime'),
+    '/api/internals/history': ('Own server-side samples (1 / minute while market open)', 'realtime'),
+    '/api/heatmap': ('Own build from CNBC quotes of S&P 500 members', 'realtime'),
+    '/api/liquidity': ('Fed H.4.1 / US Treasury DTS / NY Fed RRP (or FRED when reachable)', 'daily'),
+    '/api/er': ('SEC EDGAR XBRL + 8-K EX-99.1 + Nasdaq consensus EPS', 'quarterly'),
+}
+def _iso_max(vals):
+    vals = [v for v in vals if v]
+    return max(vals) if vals else None
+
+def freshness_headers(path, res, meta):
+    if path not in SRC: return {}
+    source, cls = SRC[path]
+    now = time.time(); data_time = None; note = ''
+    try:
+        if path == '/api/quotes' and isinstance(res, dict):
+            data_time = _iso_max([v.get('time') for v in res.values()])
+            sts = {v.get('mktStatus') for v in res.values()}
+            exts = [v['ext']['time'] for v in res.values() if v.get('ext') and v['ext'].get('time')]
+            if data_time:
+                age = now - datetime.fromisoformat(data_time).timestamp()
+                if exts: data_time = _iso_max([data_time] + exts); age = now - datetime.fromisoformat(data_time).timestamp()
+                if age > 600 and not (sts & {'REG_MKT', 'PRE_MKT', 'POST_MKT'}): cls = 'closed'; note = 'Thị trường đang đóng cửa – hiển thị giá cuối phiên'
+                elif age > 600: cls = 'closed'; note = 'Giao dịch thưa hoặc đã đóng cửa'
+        elif path == '/api/news' and isinstance(res, list) and res: data_time = datetime.fromtimestamp(res[0]['ts'], timezone.utc).isoformat()
+        elif path in ('/api/history', '/api/technicals') and isinstance(res, list) and res: data_time = res[-1]['d']
+        elif path == '/api/internals' and isinstance(res, dict):
+            data_time = res.get('latestQuoteTime')
+            if not _market_open(res): cls = 'closed'; note = 'Thị trường đóng cửa – số liệu của phiên gần nhất'
+        elif path == '/api/heatmap' and isinstance(res, list):
+            data_time = _iso_max([r.get('t') for r in res])
+            if data_time and now - datetime.fromisoformat(data_time).timestamp() > 600: cls = 'closed'; note = 'Thị trường đóng cửa – giá cuối phiên'
+        elif path == '/api/internals/history' and isinstance(res, dict) and res.get('samples'):
+            data_time = datetime.fromtimestamp(res['samples'][-1]['t'], timezone.utc).isoformat(); note = f"{len(res['samples'])} mẫu trong ngày {res.get('day')}"
+        elif path == '/api/13f' and isinstance(res, dict): data_time = res.get('filed'); note = 'kỳ báo cáo ' + str(res.get('period'))
+        elif path == '/api/financials' and isinstance(res, dict) and res.get('rows'): data_time = res['rows'][-1].get('end')
+        elif path == '/api/congress' and isinstance(res, list) and res: data_time = res[0].get('filed')
+        elif path == '/api/liquidity' and isinstance(res, dict): data_time = res['latest']['d']; note = 'Fed H.4.1 cập nhật hằng tuần (thứ Năm)'
+        elif path == '/api/er' and isinstance(res, dict): data_time = (res['quarters'][-1]['end'] if res.get('quarters') else None)
+        elif path in ('/api/gex', '/api/flow'): note = 'Giá quyền chọn trễ ~15 phút; open interest cập nhật 1 lần/ngày'
+        elif path == '/api/earnings': note = 'lịch theo ngày'
+    except Exception: pass
+    fetched = meta.get('fetched') or now
+    h = {'X-PW-Source': source, 'X-PW-Fresh': cls, 'X-PW-Fetched': datetime.fromtimestamp(fetched, timezone.utc).isoformat(),
+         'X-PW-Age': str(int(now - fetched)), 'X-PW-Stale': '1' if meta.get('stale') else '0', 'X-PW-Note': urllib.parse.quote(note)}
+    if data_time: h['X-PW-Data-Time'] = data_time
+    return h
+
+# ---------------------------------------------------------------- HTTP handler
+def api(path, q):
+    g = lambda k, d=None: (q.get(k) or [d])[0]
+    if path == '/api/quotes':
+        return get_quotes((g('symbols') or '').split(','))
+    if path == '/api/news':
+        return get_news(g('feed', 'top'), (g('symbol') or '').upper() or None, int(g('limit', 40)))
+    if path == '/api/og':
+        return og_image(g('url', ''))
+    if path == '/api/search':
+        return search_symbols(g('q', ''))
+    if path == '/api/history':
+        h = get_history(g('symbol', 'SPY'), int(g('days', 800)))
+        return h
+    if path == '/api/earnings':
+        return get_earnings(g('date', datetime.now().strftime('%Y-%m-%d')))
+    if path == '/api/screener':
+        return get_screener(g('exchange', 'nasdaq'), g('sort', 'marketCap'), g('order', 'desc'), int(g('limit', 50)))
+    if path == '/api/gex':
+        return cached('gex:' + g('symbol', 'SPY').upper(), 180, lambda: compute_gex(g('symbol', 'SPY')))
+    if path == '/api/flow':
+        syms = (g('symbols') or 'SPY,QQQ,IWM,NVDA,TSLA,AAPL,AMD,MSFT,META,AMZN,GOOGL,PLTR,MU,AVGO').split(',')
+        return cached('flow:' + ','.join(syms), 240, lambda: compute_flow(syms))
+    if path == '/api/rrg':
+        syms = (g('symbols') or ','.join(SECTORS)).split(',')
+        return cached('rrg:' + ','.join(syms) + (g('bench') or ''), 1800, lambda: compute_rrg(syms, g('bench', 'SPY')))
+    if path == '/api/13f/funds':
+        return [{'name': n, 'cik': c} for n, c in FUNDS]
+    if path == '/api/13f':
+        return fund_13f(int(g('cik', '1067983')))
+    if path == '/api/financials':
+        return financials(g('symbol', 'NVDA'))
+    if path == '/api/congress':
+        return congress_recent(int(g('n', 20)))
+    if path == '/api/technicals':
+        return technicals(g('symbol', 'SPY'))
+    if path == '/api/internals':
+        return internals_cached()
+    if path == '/api/internals/history':
+        return internals_history()
+    if path == '/api/heatmap':
+        return heatmap_data()
+    if path == '/api/screener/all':
+        return screener_all()
+    if path == '/api/liquidity':
+        return cached('liquidity', 3600, liquidity)
+    if path == '/api/er':
+        return cached('er:' + g('symbol', 'NVDA').upper(), 900, lambda: er_analysis(g('symbol', 'NVDA')))
+    if path == '/api/status':
+        return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': len(_cache), 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}}
+    if path == '/api/health':
+        return {'ok': True, 'time': datetime.now().isoformat()}
+    return None
+
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=PUBLIC, **kw)
+    def log_message(self, fmt, *args):
+        if os.environ.get('VERBOSE'): super().log_message(fmt, *args)
+    def end_headers(self):
+        if not self.path.startswith('/api/'):
+            self.send_header('Cache-Control', 'no-cache')
+        super().end_headers()
+    def do_GET(self):
+        u = urllib.parse.urlparse(self.path)
+        if u.path.startswith('/api/'):
+            _tl.meta = {'fetched': None, 'stale': False}
+            hdr = {}
+            try:
+                res = api(u.path, urllib.parse.parse_qs(u.query))
+                code = 200 if res is not None else 404
+                body = json.dumps(res if res is not None else {'error': 'not found'}).encode()
+                hdr = freshness_headers(u.path, res, _tl.meta)
+            except Exception as e:
+                code = 502; body = json.dumps({'error': str(e)[:300]}).encode()
+                if os.environ.get('VERBOSE'): traceback.print_exc()
+            self.send_response(code)
+            for k, v in hdr.items(): self.send_header(k, v)
+            self.send_header('Content-Type', 'application/json; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers(); self.wfile.write(body); return
+        if u.path in ('/', ''): self.path = '/index.html'
+        elif '.' not in os.path.basename(u.path) and os.path.exists(os.path.join(PUBLIC, u.path.strip('/') + '.html')):
+            self.path = u.path + '.html'
+        return super().do_GET()
+
+if __name__ == '__main__':
+    os.makedirs(os.path.join(ROOT, 'data'), exist_ok=True)
+    if not os.environ.get('NO_SAMPLER'): threading.Thread(target=sampler_loop, daemon=True).start()
+    srv = ThreadingHTTPServer((os.environ.get('HOST', '127.0.0.1'), PORT), Handler)
+    print(f'Phố Wall Desk running at http://localhost:{PORT}  (Ctrl+C to stop)')
+    try: srv.serve_forever()
+    except KeyboardInterrupt: pass
