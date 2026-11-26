@@ -11,8 +11,9 @@ async function quote() {
     const m = await PW.quoteMap([sym]); const q = PW.q(m, sym); if (!q) throw new Error('Không tìm thấy mã ' + sym);
     $('#st-title').textContent = sym + ' · ' + (q.name || '');
     if (!TVX && tvEx(q.exchange)) { TVX = tvEx(q.exchange); widgets(); } $('#st-eyebrow').textContent = (q.exchange || '') + ' · ' + (q.type || '');
-    $('#st-price').innerHTML = `<b style="font-size:30px">${PW.n(q.last)}</b><span class="${PW.cls(q.change)}">${q.change > 0 ? '+' : ''}${PW.n(q.change)} (${PW.pct(q.changePct)})</span>` + (q.ext ? `<span class="pw-note">${q.ext.type === 'PRE_MKT' ? 'Pre-market' : 'After-hours'}: ${PW.n(q.ext.last)} <span class="${PW.cls(q.ext.change)}">(${PW.pct(q.ext.changePct)})</span></span>` : '');
+    $('#st-price').innerHTML = `<b style="font-size:30px" data-lv="${sym}" data-lf="last" data-pc="${q.prevClose ?? ''}">${PW.n(q.last)}</b><span class="${PW.cls(q.change)}"><span data-lv="${sym}" data-lf="chg">${q.change > 0 ? '+' : ''}${PW.n(q.change)}</span> (<span data-lv="${sym}" data-lf="pct">${PW.pct(q.changePct)}</span>)</span>` + (q.ext ? `<span class="pw-note">${q.ext.type === 'PRE_MKT' ? 'Pre-market' : 'After-hours'}: ${PW.n(q.ext.last)} <span class="${PW.cls(q.ext.change)}">(${PW.pct(q.ext.changePct)})</span></span>` : '');
     $('#st-stats').innerHTML = kv([['Mở cửa', PW.n(q.open)], ['Cao / Thấp ngày', PW.n(q.high) + ' / ' + PW.n(q.low)], ['Đóng cửa trước', PW.n(q.prevClose)], ['52 tuần', PW.n(q.yrLow) + ' – ' + PW.n(q.yrHigh)], ['Khối lượng', q.volume], ['KL TB 10 ngày', q.avgVol10d], ['Vốn hoá', q.mktCap], ['P/E (TTM)', PW.n(q.pe, 1)], ['P/E dự phóng', PW.n(q.fwdPe, 1)], ['EPS (TTM)', PW.n(q.eps)], ['Beta', PW.n(q.beta)], ['Cổ tức', q.divYield], ['Doanh thu TTM', q.revTTM], ['Biên LN ròng', q.netMargin], ['ROE', q.roe], ['Báo cáo kế tiếp', q.nextEarnings]]);
+    PW.liveWatch([sym]);
   } catch (e) { $('#st-title').textContent = sym; $('#st-price').innerHTML = `<span class="pw-err">${esc(e.message)}</span>`; }
 }
 async function tech() {

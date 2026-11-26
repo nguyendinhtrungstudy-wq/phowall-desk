@@ -13,7 +13,7 @@ function render() {
   $('#wl-tbl').innerHTML = `<thead><tr>${th('sym', 'Mã')}${th('last', 'Giá')}<th>+/-</th>${th('chg', '%')}<th>Pre/After</th><th>Biên độ ngày</th><th>52 tuần</th><th>KL</th><th>Vốn hoá</th>${th('pe', 'P/E')}<th>Báo cáo kế</th><th>SL</th><th>Giá vốn</th>${th('pl', 'Lãi/Lỗ')}<th></th></tr></thead><tbody>` +
     data.map(({ s, q, p }) => {
       const pl = plOf({ q, p }); const ext = q?.ext;
-      return `<tr data-s="${s}" style="cursor:pointer;${selected === s ? 'background:var(--hover-bg)' : ''}"><td><a href="/stock.html?symbol=${s}">${s}</a> <span class="nm">${PW.esc(q?.name || '')}</span></td><td>${PW.n(q?.last)}</td><td class="${PW.cls(q?.change)}">${q ? (q.change > 0 ? '+' : '') + PW.n(q.change) : '—'}</td><td class="${PW.cls(q?.changePct)}">${PW.pct(q?.changePct)}</td>
+      return `<tr data-s="${s}" style="cursor:pointer;${selected === s ? 'background:var(--hover-bg)' : ''}"><td><a href="/stock.html?symbol=${s}">${s}</a> <span class="nm">${PW.esc(q?.name || '')}</span></td><td data-lv="${s}" data-lf="last" data-pc="${q?.prevClose ?? ''}">${PW.n(q?.last)}</td><td class="${PW.cls(q?.change)}" data-lv="${s}" data-lf="chg">${q ? (q.change > 0 ? '+' : '') + PW.n(q.change) : '—'}</td><td class="${PW.cls(q?.changePct)}" data-lv="${s}" data-lf="pct">${PW.pct(q?.changePct)}</td>
       <td>${ext ? `<span class="${PW.cls(ext.changePct)}">${PW.n(ext.last)} (${PW.pct(ext.changePct)})</span>` : '—'}</td><td>${PW.n(q?.low)} – ${PW.n(q?.high)}</td><td>${PW.n(q?.yrLow)} – ${PW.n(q?.yrHigh)}</td><td>${q?.volume || '—'}</td><td>${q?.mktCap || '—'}</td><td>${PW.n(q?.pe, 1)}</td><td>${q?.nextEarnings ? PW.esc(q.nextEarnings) : '—'}</td>
       <td><input class="pw-in pos-sh" data-s="${s}" value="${p.sh ?? ''}" size="5" placeholder="0"></td><td><input class="pw-in pos-co" data-s="${s}" value="${p.cost ?? ''}" size="7" placeholder="0.00"></td><td class="${PW.cls(pl)}">${pl == null ? '—' : (pl > 0 ? '+' : '') + PW.n(pl)}</td><td><button class="pw-btn rm" data-s="${s}" title="Xoá">✕</button></td></tr>`;
     }).join('') + '</tbody>';
@@ -22,7 +22,7 @@ function render() {
 }
 const plOf = (r) => (r.p.sh && r.q && r.p.cost ? r.p.sh * (r.q.last - r.p.cost) : null);
 async function refresh() {
-  try { last = await PW.quoteMap(PW.watch.get()); render(); $('#wl-time').textContent = 'cập nhật ' + new Date().toLocaleTimeString('vi-VN'); } catch (e) { $('#wl-time').textContent = 'Lỗi: ' + e.message; }
+  try { last = await PW.quoteMap(PW.watch.get()); render(); PW.liveWatch(PW.watch.get().slice(0, 30)); $('#wl-time').textContent = 'cập nhật ' + new Date().toLocaleTimeString('vi-VN'); } catch (e) { $('#wl-time').textContent = 'Lỗi: ' + e.message; }
 }
 function chart(s) {
   selected = s; $('#wl-chart-title').textContent = 'Biểu đồ – ' + s;
