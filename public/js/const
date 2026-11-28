@@ -187,7 +187,7 @@
   };
 
   /* ---------- header / footer ---------- */
-  const NAV = [
+    const NAV = [
     { id: 'home', label: 'Trang Chủ', href: '/' },
     { id: 'squawk', label: 'Tin Nóng', href: '/squawk.html', live: true },
     { id: 'er', label: 'Lịch ER', href: '/er.html' },
@@ -197,11 +197,11 @@
     { id: 'heatmap', label: 'Bản Đồ Nhiệt', href: '/heatmap.html' },
     { id: 'internals', label: 'Market Internal', href: '/internals.html' },
     { id: 'liquidity', label: 'Liquidity Gauge', href: '/liquidity.html' },
-    { id: 'charts', label: 'Đa Biểu Đồ', href: '/charts.html' },
     { id: 'more', label: 'Công Cụ', items: [
       ['Đa Biểu Đồ', '/charts.html'], ['Tổng Quan Thị Trường', '/market.html'], ['Watchlist & Vị Thế', '/watchlist.html'], ['Tin Tức Mỹ', '/news.html'], ['Lịch Kinh Tế', '/calendar.html'],
       ['GEX & Dynamic Hedging', '/gex.html'], ['Options Flow', '/flow.html'], ['Dòng Tiền Cá Mập (13F)', '/13f.html'],
       ['RRG – Vòng Quay Ngành', '/rrg.html'], ['Dữ Liệu Tài Chính 20 Năm', '/financials.html']] },
+  ];
   ];
   const chev = '<svg class="chevron" width="10" height="10" viewBox="0 0 12 12" fill="none"><path d="M2.5 4.5L6 8l3.5-3.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   const searchSvg = '<svg class="search-icon" viewBox="0 0 24 24" fill="none"><circle cx="11" cy="11" r="7" stroke="currentColor" stroke-width="1.8"/><path d="M20 20l-3.5-3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
