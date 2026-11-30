@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Daily Strait of Hormuz transits, oil-flow estimates, and a transparent
-equilibrium-price model. Stdlib only. Never invents numbers.
+"""Daily Strait of Hormuz transits, oil-flow estimates, naval-escort volumes,
+and a transparent equilibrium-price model. Stdlib only. Never invents numbers.
 
 Public sources:
   IMF PortWatch Daily_Chokepoints_Data (AIS transit counts and payload tonnes)
@@ -8,14 +8,18 @@ Public sources:
   EIA STEO Global Energy Security Data, November 2026 (quarterly official flows)
   Lloyd's Joint War Committee JWLA-035 (listed-area status, not premium quotes)
   Optional freight proxy: CNBC/Yahoo quote for tanker ETF BWET
+  JMIC/UKMTO public advisories (U.S.-facilitated transit counts, US NCAGS)
+  CENTCOM / CBS (weekly escorted crude barrels, when published)
+  Axios / The Telegraph (May–August 2026 escorted-barrel range, when published)
 
 Unavailable from any free legal source used here:
-  per-ship owner, operator, flag; per-ship war-risk premium; per-ship freight.
+  per-ship owner, operator, flag; per-ship war-risk premium; per-ship freight;
+  a live official daily barrel count for every calendar day.
 """
 from __future__ import annotations
 
-import csv, io, json, os, ssl, threading, time, urllib.error, urllib.request
-from datetime import datetime, timezone
+import csv, io, json, os, re, ssl, subprocess, tempfile, threading, time, urllib.error, urllib.request
+from datetime import datetime, timedelta, timezone
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT, 'data')
@@ -63,6 +67,742 @@ JWC = {
     'pdf': 'https://lmalloyds.com/wp-content/uploads/2026/09/JWLA-035-Black-Sea.pdf',
     'note': 'JWC chỉ công bố vùng liệt kê, không công bố mức phí. Phí bảo hiểm chiến tranh do hai bên thương lượng, không có chuỗi giá công khai miễn phí.',
 }
+
+# --- Naval escort (Hộ tống tàu dầu) ---------------------------------------
+# Curated public figures. Live JMIC PDFs may refresh the ship-count windows.
+# Barrel-per-day figures are only stored when a source published them.
+# Dates are inclusive. "carried" means the last official barrel rate is reused
+# after the publication window, not a new official daily print.
+
+JMIC_PRODUCTS = 'https://www.ukmto.org/-/media/ukmto/products/'
+JMIC_ADVISORY_SEED = [
+    {
+        'update': 117,
+        'published': '2026-11-26',
+        'url': JMIC_PRODUCTS + 'jmic_advisory_update_117_26-nov.pdf',
+        'icod': '2026-11-26T13:00:00+00:00',
+        'threat': 'SEVERE',
+        'baseline_vessels_per_day_2025': 138,
+        'windows': [
+            {'start': '2026-11-19', 'end': '2026-11-21', 'assisted_per_day': 38, 'total': None, 'hours': 72},
+            {'start': '2026-11-22', 'end': '2026-11-25', 'assisted_per_day': 32, 'total': 128, 'hours': 96},
+        ],
+    },
+    {
+        'update': 118,
+        'published': '2026-11-29',
+        'url': JMIC_PRODUCTS + 'jmic_advisory_update_118_29-nov.pdf',
+        'icod': '2026-11-29T13:00:00+00:00',
+        'threat': 'SEVERE',
+        'baseline_vessels_per_day_2025': 138,
+        'windows': [
+            {'start': '2026-11-22', 'end': '2026-11-25', 'assisted_per_day': 32, 'total': 128, 'hours': 96},
+            {'start': '2026-11-26', 'end': '2026-11-28', 'assisted_per_day': 36, 'total': 109, 'hours': 72},
+        ],
+    },
+]
+
+# Official / attributed barrel rates. Do not invent a daily series from ship
+# counts: JMIC "U.S.-assisted transits" include inbound ballast legs and
+# non-tanker ships, so ships × VLCC cargo would overstate barrels.
+ESCORT_BARREL_REPORTS = [
+    {
+        'start': '2026-05-01',
+        'end': '2026-11-16',
+        'mbpd': 10.0,
+        'kind': 'reported',
+        'raw': 'up to 10 million barrels of oil … each day since May',
+        'source_id': 'telegraph-2026-08-20',
+        'note': 'Quan chức Mỹ, dẫn bởi Axios và The Telegraph ngày 20/08/2026: khoảng 10 triệu thùng/ngày từ tháng 5, đoàn tới khoảng 20 tàu, hành lang phía nam Oman.',
+    },
+    {
+        'start': '2026-11-17',
+        'end': '2026-11-23',
+        'mbpd': 108.0 / 7.0,
+        'kind': 'reported',
+        'raw': 'More than 108 million barrels of crude oil were shipped through the strait by Gulf partners with U.S. protection, the largest weekly volume to date',
+        'source_id': 'centcom-2026-11-24',
+        'note': 'Người phát ngôn CENTCOM Tim Hawkins, 24/11/2026, được CBS News dẫn: hơn 108 triệu thùng trong một tuần (“last week”), tức ít nhất 15,43 triệu thùng/ngày. Số “hơn” nên đây là cận dưới.',
+    },
+    {
+        'start': '2026-11-24',
+        'end': None,
+        'mbpd': 108.0 / 7.0,
+        'kind': 'carried',
+        'raw': 'More than 108 million barrels … last week',
+        'source_id': 'centcom-2026-11-24',
+        'note': 'Chưa có số thùng tuần mới sau công bố 24/11/2026. Trang mang mức 108 triệu thùng/7 ngày sang các ngày sau và ghi rõ là số mang sang, không phải số liệu ngày mới.',
+    },
+]
+
+ESCORT_SOURCES = [
+    {
+        'id': 'jmic-118',
+        'name': 'JMIC Advisory Update 118, 29/11/2026 (UKMTO)',
+        'url': JMIC_PRODUCTS + 'jmic_advisory_update_118_29-nov.pdf',
+        'date': '2026-11-29',
+        'note': 'Số lượt tàu được Mỹ hỗ trợ (US NCAGS): trung bình khoảng 36 lượt/ngày (26–28/11, tổng 109 / 72 giờ); 32 lượt/ngày (22–25/11, tổng 128). Mốc 2025: khoảng 138 lượt/ngày.',
+    },
+    {
+        'id': 'jmic-117',
+        'name': 'JMIC Advisory Update 117, 26/11/2026 (UKMTO)',
+        'url': JMIC_PRODUCTS + 'jmic_advisory_update_117_26-nov.pdf',
+        'date': '2026-11-26',
+        'note': 'Khoảng 32 lượt được Mỹ hỗ trợ mỗi ngày (22–25/11) và khoảng 38 lượt/ngày (19–21/11).',
+    },
+    {
+        'id': 'centcom-2026-11-24',
+        'name': 'CENTCOM (Tim Hawkins) dẫn bởi CBS News, 24/11/2026',
+        'url': 'https://www.cbsnews.com/live-updates/iran-war-us-trump-blockade-strait-of-hormuz-ship-attacks/',
+        'date': '2026-11-24',
+        'note': 'Hơn 108 triệu thùng dầu thô trong một tuần được đối tác Vịnh vận chuyển với bảo vệ của Mỹ. Từ lệnh ngừng bắn 07/04, hơn 8.000 tàu thương mại qua eo, khoảng một nửa dưới sự bảo vệ của Mỹ; hơn 95% không sự cố.',
+    },
+    {
+        'id': 'telegraph-2026-08-20',
+        'name': 'The Telegraph / Axios, 20/08/2026',
+        'url': 'https://www.telegraph.co.uk/world-news/2026/08/20/us-stealth-operation-oil-hormuz-iran-war-trump-escorts/',
+        'date': '2026-08-20',
+        'note': 'Đoàn tới khoảng 20 tàu, khoảng 10 triệu thùng/ngày từ tháng 5, đi sát bờ Oman; CENTCOM khi đó nói hơn 1.000 tàu đã qua hành lang mới.',
+    },
+    {
+        'id': 'reuters-2026-03-10',
+        'name': 'Reuters, 10/03/2026',
+        'url': 'https://www.reuters.com/world/middle-east/us-navy-tells-shipping-industry-hormuz-escorts-not-possible-now-2026-03-10/',
+        'date': '2026-03-10',
+        'note': 'Đầu chiến tranh, Hải quân Mỹ nói với ngành hàng hải rằng hộ tống qua Hormuz khi đó chưa thực hiện được.',
+    },
+    {
+        'id': 'telegraph-2026-11-27',
+        'name': 'The Telegraph, 27/11/2026',
+        'url': 'https://www.telegraph.co.uk/news/2026/11/27/hormuz-mandeb-straits-oil-containers-ships-us-navy-war-iran/',
+        'date': '2026-11-27',
+        'note': 'Operation Prosperity Guardian (Biển Đỏ) được mô tả là đã ngưng. EU Aspides vẫn ở Biển Đỏ với lực lượng mỏng, không phải chương trình hộ tống Hormuz.',
+    },
+]
+
+ESCORT_CONTEXT = {
+    'status': 'active',
+    'asof': '2026-11-29',
+    'headline_vi': 'Mỹ đang hỗ trợ/hộ tống tàu qua hành lang phía nam Oman. Đây không phải Operation Prosperity Guardian.',
+    'operations': [
+        {
+            'name': 'Hỗ trợ/hộ tống của Mỹ (US NCAGS, “U.S.-facilitated transits”)',
+            'area': 'Eo Hormuz, hành lang phía nam Oman',
+            'status': 'active',
+            'note': 'JMIC cập nhật 29/11/2026 vẫn công bố số lượt tàu được Mỹ hỗ trợ. Đây là nguồn số lượt tàu chính thức công khai mới nhất.',
+        },
+        {
+            'name': 'Operation Prosperity Guardian',
+            'area': 'Biển Đỏ / Vịnh Aden',
+            'status': 'ended',
+            'note': 'Nhiệm vụ bảo vệ tàu thương mại khỏi Houthi, không phải hộ tống Hormuz. The Telegraph 27/11/2026 viết rằng chiến dịch này đã ngưng.',
+        },
+        {
+            'name': 'EU Aspides / EMASoH-Agenor',
+            'area': 'Biển Đỏ (Aspides); EMASoH-Agenor trước đó ở Vịnh',
+            'status': 'red_sea_thin',
+            'note': 'Aspides vẫn hiện diện ở Biển Đỏ nhưng lực lượng mỏng. Không có số thùng hộ tống Hormuz công bố từ nhiệm vụ này.',
+        },
+        {
+            'name': 'IMSC / CTF Sentinel',
+            'area': 'Giám sát Hormuz và Bab el-Mandeb',
+            'status': 'monitoring',
+            'note': 'Liên minh giám sát/răn đe thành lập 2019, không công bố chuỗi thùng hộ tống hàng ngày.',
+        },
+    ],
+}
+
+_MONTH_ABBR = {
+    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
+    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
+}
+
+
+def _pdf_text(raw, suffix='.pdf'):
+    """Extract text from a public PDF using pdftotext when available."""
+    exe = _which_pdftotext()
+    if not exe or not raw:
+        return None
+    with tempfile.TemporaryDirectory(prefix='jmic-') as tmp:
+        src = os.path.join(tmp, 'advisory' + suffix)
+        dest = os.path.join(tmp, 'advisory.txt')
+        with open(src, 'wb') as f:
+            f.write(raw)
+        try:
+            subprocess.run(
+                [exe, '-layout', '-enc', 'UTF-8', src, dest],
+                check=True, timeout=20, capture_output=True,
+            )
+        except Exception:
+            return None
+        try:
+            return Path_read(dest)
+        except Exception:
+            return None
+
+
+def _which_pdftotext():
+    for name in ('pdftotext', '/usr/bin/pdftotext'):
+        if name == 'pdftotext':
+            from shutil import which
+            found = which('pdftotext')
+            if found:
+                return found
+        elif os.path.isfile(name) and os.access(name, os.X_OK):
+            return name
+    return None
+
+
+def Path_read(path):
+    with open(path, encoding='utf-8', errors='replace') as f:
+        return f.read()
+
+
+def _http_get_bytes(url, timeout=25, retries=3):
+    last = None
+    headers = {
+        'User-Agent': UA,
+        'Accept': 'application/pdf,application/octet-stream,*/*',
+        'Accept-Language': 'en-US,en;q=0.8',
+        'Referer': 'https://www.ukmto.org/',
+    }
+    for i in range(retries):
+        req = urllib.request.Request(url, headers=headers, method='GET')
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=_ssl) as r:
+                if r.status != 200:
+                    last = RuntimeError('HTTP %s' % r.status)
+                    time.sleep(0.4 * (i + 1))
+                    continue
+                ctype = (r.headers.get('Content-Type') or '').lower()
+                raw = r.read()
+            if 'pdf' not in ctype and not raw.startswith(b'%PDF'):
+                last = RuntimeError('not a PDF')
+                time.sleep(0.4 * (i + 1))
+                continue
+            return raw, url
+        except Exception as e:
+            last = e
+            time.sleep(0.4 * (i + 1))
+    raise last or RuntimeError('HTTP failed')
+
+
+def _http_head_ok(url, timeout=6):
+    headers = {
+        'User-Agent': UA,
+        'Accept': 'application/pdf,*/*',
+        'Referer': 'https://www.ukmto.org/',
+    }
+    req = urllib.request.Request(url, headers=headers, method='HEAD')
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=_ssl) as r:
+            ctype = (r.headers.get('Content-Type') or '').lower()
+            return r.status == 200 and 'pdf' in ctype
+    except Exception:
+        return False
+
+
+def _jmic_candidate_urls(now=None):
+    """A short, bounded list: last known PDFs, then the next 1-2 update numbers
+    for the most recent few days only. Avoids a long HEAD storm on Render."""
+    now = now or datetime.now(timezone.utc)
+    known = max(a['update'] for a in JMIC_ADVISORY_SEED)
+    urls = []
+    seen = set()
+    def add(u):
+        if u not in seen:
+            seen.add(u)
+            urls.append(u)
+    for adv in reversed(JMIC_ADVISORY_SEED):
+        add(adv['url'])
+    for n in range(known + 1, known + 3):
+        for i in range(0, 5):
+            d = now - timedelta(days=i)
+            mon = d.strftime('%b').lower()
+            add(JMIC_PRODUCTS + 'jmic_advisory_update_%s_%s-%s.pdf' % (n, d.day, mon))
+            if d.day < 10:
+                add(JMIC_PRODUCTS + 'jmic_advisory_update_%s_%02d-%s.pdf' % (n, d.day, mon))
+    return urls
+
+
+def _year_for_month(mon, icod_year):
+    return icod_year or 2026
+
+
+def _md(year, mon, day):
+    return '%04d-%02d-%02d' % (year, mon, day)
+
+
+def parse_jmic_text(text, url=None):
+    """Pull US-assisted transit windows out of a JMIC advisory. Returns None if thin."""
+    if not text:
+        return None
+    # Normalise dashes and spacing from layout mode.
+    blob = (text.replace('\u2013', '-').replace('\u2014', '-')
+                .replace('\xa0', ' '))
+    blob = re.sub(r'[ \t]+', ' ', blob)
+    update = None
+    m = re.search(r'Update\s+(\d+)\s+to JMIC Advisory', blob, re.I)
+    if m:
+        update = int(m.group(1))
+    published = None
+    m = re.search(r'ICOD:\s*(\d{2})(\d{4})\s*UTC', blob)
+    icod_year = None
+    if m:
+        dd, hhmm = m.group(1), m.group(2)
+        # ICOD is DDHHMM — date also appears as "01 March - 29 November 2026"
+    ym = re.search(r'01 March\s*-\s*(\d{1,2})\s+([A-Za-z]+)\s+(20\d{2})', blob)
+    if ym:
+        icod_year = int(ym.group(3))
+        mon = _MONTH_ABBR.get(ym.group(2)[:3].lower())
+        if mon:
+            published = _md(icod_year, mon, int(ym.group(1)))
+    # Fallback: "26 November 2026" in the header block near ICOD
+    if not published:
+        hm = re.search(r'(\d{1,2})\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})', blob)
+        if hm:
+            mon = _MONTH_ABBR.get(hm.group(2)[:3].lower())
+            icod_year = int(hm.group(3))
+            published = _md(icod_year, mon, int(hm.group(1)))
+    icod_year = icod_year or 2026
+
+    threat = None
+    tm = re.search(r'Regional Threat Level:\s*([A-Z]+)', blob)
+    if tm:
+        threat = tm.group(1)
+
+    baseline = None
+    bm = re.search(r'Historical average:\s*~?\s*(\d+)\s*vessels/day\s*\(2025 baseline\)', blob)
+    if bm:
+        baseline = int(bm.group(1))
+
+    windows = []
+    # "U.S.-facilitated SoH transits 26-28 Nov (past 72 hours): 109"
+    for m in re.finditer(
+        r'U\.S\.-facilitated SoH transits\s+(\d{1,2})-(\d{1,2})\s+([A-Za-z]{3})(?:[a-z]*)?\s*\((?:past\s+)?(\d+)\s+hours\):\s*(\d+)',
+        blob, re.I):
+        mon = _MONTH_ABBR.get(m.group(3)[:3].lower())
+        if not mon:
+            continue
+        start, end = int(m.group(1)), int(m.group(2))
+        hours, total = int(m.group(4)), int(m.group(5))
+        per = total / (hours / 24.0) if hours else None
+        windows.append({
+            'start': _md(icod_year, mon, start),
+            'end': _md(icod_year, mon, end),
+            'assisted_per_day': _round(per, 1) if per is not None else None,
+            'total': total,
+            'hours': hours,
+            'kind': 'reported',
+        })
+
+    # "approx. 36 U.S. assisted transits per day on 26-28 Nov compared to 32 per day on 22-25 Nov"
+    for m in re.finditer(
+        r'approx(?:\.|imately)?\s+(\d+)\s+U\.S\.\s+assisted transits per day on\s+(\d{1,2})-(\d{1,2})\s+([A-Za-z]{3})'
+        r'(?:[a-z]*)?(?:\s+compared to\s+(\d+)\s+per day on\s+(\d{1,2})-(\d{1,2})\s+([A-Za-z]{3}))?',
+        blob, re.I):
+        mon = _MONTH_ABBR.get(m.group(4)[:3].lower())
+        if mon:
+            _add_window(windows, _md(icod_year, mon, int(m.group(2))),
+                        _md(icod_year, mon, int(m.group(3))), int(m.group(1)))
+        if m.group(5):
+            mon2 = _MONTH_ABBR.get(m.group(8)[:3].lower())
+            if mon2:
+                _add_window(windows, _md(icod_year, mon2, int(m.group(6))),
+                            _md(icod_year, mon2, int(m.group(7))), int(m.group(5)))
+
+    # Dedup by start-end. Keep totals/hours and prefer a stated integer daily
+    # average ("approx. 36") when it is close to total/days.
+    merged = {}
+    for w in windows:
+        key = (w['start'], w['end'])
+        prev = merged.get(key)
+        if not prev:
+            merged[key] = w
+            continue
+        if w.get('total') and not prev.get('total'):
+            prev['total'] = w['total']
+            prev['hours'] = w.get('hours')
+        if prev.get('total') and not w.get('total') and w.get('assisted_per_day') is not None:
+            stated = w['assisted_per_day']
+            computed = prev.get('assisted_per_day')
+            if computed is None or abs(float(stated) - float(computed)) <= 1:
+                prev['assisted_per_day'] = stated
+        elif w.get('assisted_per_day') is not None and prev.get('assisted_per_day') is None:
+            prev['assisted_per_day'] = w['assisted_per_day']
+        if w.get('total') and prev.get('total') and (w.get('update') or 0) >= (prev.get('update') or 0):
+            if w.get('hours'):
+                prev['hours'] = w['hours']
+    windows = sorted(merged.values(), key=lambda w: w['start'])
+    if not windows and not update:
+        return None
+    return {
+        'update': update,
+        'published': published,
+        'url': url,
+        'threat': threat,
+        'baseline_vessels_per_day_2025': baseline,
+        'windows': windows,
+        'kind': 'reported',
+        'source': 'JMIC/UKMTO public advisory PDF',
+    }
+
+
+def _add_window(windows, start, end, per_day):
+    for w in windows:
+        if w['start'] == start and w['end'] == end:
+            if w.get('assisted_per_day') is None:
+                w['assisted_per_day'] = per_day
+            elif (w.get('total') and per_day is not None
+                  and abs(float(per_day) - float(w['assisted_per_day'])) <= 1
+                  and float(per_day) == int(per_day)):
+                # Prefer JMIC's stated "approx. N" over total/days.
+                w['assisted_per_day'] = int(per_day)
+            return
+    windows.append({
+        'start': start, 'end': end,
+        'assisted_per_day': per_day, 'total': None, 'hours': None,
+        'kind': 'reported',
+    })
+
+
+def fetch_jmic():
+    """Best-effort refresh of the latest JMIC advisory PDF (public, no login)."""
+    errors = []
+    tried = 0
+    latest = None
+    for url in _jmic_candidate_urls():
+        if tried >= 10:
+            break
+        # Skip HEAD+GET cost on obviously future names after a few misses? still cap.
+        tried += 1
+        try:
+            if not _http_head_ok(url):
+                continue
+            raw, final_url = _http_get_bytes(url, timeout=25, retries=2)
+        except Exception as e:
+            errors.append(url.split('/')[-1] + ': ' + str(e)[:120])
+            continue
+        text = _pdf_text(raw)
+        if not text:
+            errors.append(url.split('/')[-1] + ': không trích được chữ (cần pdftotext)')
+            continue
+        parsed = parse_jmic_text(text, url=final_url or url)
+        if not parsed or not parsed.get('windows'):
+            errors.append(url.split('/')[-1] + ': PDF không có số lượt hộ tống phân tích được')
+            continue
+        if latest is None or (parsed.get('update') or 0) > (latest.get('update') or 0):
+            latest = parsed
+        # Once we have a strictly newer update than the seed, we can stop early
+        # after also having checked the current candidate's "next" numbers in the list.
+        seed_max = max(a['update'] for a in JMIC_ADVISORY_SEED)
+        if (parsed.get('update') or 0) >= seed_max + 1:
+            break
+    advisories = list(JMIC_ADVISORY_SEED)
+    if latest and latest.get('update') and latest['update'] not in {a['update'] for a in advisories}:
+        advisories.append({
+            'update': latest['update'],
+            'published': latest.get('published'),
+            'url': latest.get('url'),
+            'icod': None,
+            'threat': latest.get('threat'),
+            'baseline_vessels_per_day_2025': latest.get('baseline_vessels_per_day_2025'),
+            'windows': latest.get('windows') or [],
+        })
+    elif latest and latest.get('update'):
+        # Refresh windows of the matching seed update if the PDF parsed.
+        for a in advisories:
+            if a['update'] == latest['update'] and latest.get('windows'):
+                a = dict(a)
+                a['windows'] = latest['windows']
+                a['threat'] = latest.get('threat') or a.get('threat')
+                a['url'] = latest.get('url') or a.get('url')
+                advisories = [a if x['update'] == a['update'] else x for x in advisories]
+                break
+    advisories.sort(key=lambda a: a['update'])
+    return {
+        'ok': latest is not None or bool(advisories),
+        'live': latest,
+        'advisories': advisories,
+        'errors': errors[:8],
+        'pdftotext': bool(_which_pdftotext()),
+    }
+
+
+def _barrel_report_for_day(day):
+    for rep in ESCORT_BARREL_REPORTS:
+        end = rep['end'] or '9999-12-31'
+        if rep['start'] <= day <= end:
+            return rep
+    return None
+
+
+def _assisted_for_day(day, windows):
+    for w in windows:
+        if w['start'] <= day <= w['end'] and w.get('assisted_per_day') is not None:
+            return w
+    return None
+
+
+def _merged_escort_windows(jmic):
+    windows = []
+    advisories = (jmic or {}).get('advisories') or JMIC_ADVISORY_SEED
+    for adv in advisories:
+        for w in adv.get('windows') or []:
+            item = dict(w)
+            item['update'] = adv.get('update')
+            item['source_url'] = adv.get('url')
+            item['published'] = adv.get('published')
+            windows.append(item)
+    # Later advisories override the same date window.
+    merged = {}
+    for w in windows:
+        key = (w['start'], w['end'])
+        prev = merged.get(key)
+        if not prev:
+            merged[key] = w
+            continue
+        if (w.get('update') or 0) >= (prev.get('update') or 0):
+            item = dict(w)
+            if not item.get('total') and prev.get('total'):
+                item['total'] = prev['total']
+                item['hours'] = item.get('hours') or prev.get('hours')
+            merged[key] = item
+    return sorted(merged.values(), key=lambda w: w['start'])
+
+
+def escort_lookup(day, windows):
+    """Return the barrel rate and ship-count (if any) used for a calendar day."""
+    rep = _barrel_report_for_day(day)
+    win = _assisted_for_day(day, windows)
+    out = {
+        'date': day,
+        'escorted_mbpd': None,
+        'escorted_kind': 'none',
+        'escorted_note': None,
+        'escorted_source_id': None,
+        'assisted_per_day': None,
+        'assisted_kind': 'none',
+        'assisted_window': None,
+    }
+    if rep:
+        out['escorted_mbpd'] = _round(rep['mbpd'], 4)
+        out['escorted_kind'] = rep['kind']
+        out['escorted_note'] = rep['note']
+        out['escorted_source_id'] = rep['source_id']
+    if win:
+        out['assisted_per_day'] = win.get('assisted_per_day')
+        out['assisted_kind'] = 'reported'
+        out['assisted_window'] = {'start': win['start'], 'end': win['end'],
+                                  'total': win.get('total'), 'hours': win.get('hours'),
+                                  'update': win.get('update')}
+    return out
+
+
+def apply_escort(payload, jmic=None):
+    """Add escort volumes and with/without-escort equilibrium prices. Never fails the page."""
+    jmic = jmic or {'ok': True, 'live': None, 'advisories': list(JMIC_ADVISORY_SEED),
+                    'errors': [], 'pdftotext': bool(_which_pdftotext())}
+    windows = _merged_escort_windows(jmic)
+    assumptions = payload.get('assumptions') or {}
+    p0 = (payload.get('equilibrium') or {}).get('inputs', {}).get('P0_usd') or assumptions.get('p0_brent')
+    q_world = assumptions.get('world_supply_mbpd')
+    eps_s = assumptions.get('elasticity_supply', EPS_SUPPLY)
+    eps_d = assumptions.get('elasticity_demand', EPS_DEMAND)
+    eps = (eps_s or 0) + (eps_d or 0)
+    q_base = assumptions.get('eia_baseline_mbpd')
+
+    days = payload.get('days') or []
+    for rec in days:
+        info = escort_lookup(rec['date'], windows)
+        rec['escorted_mbpd'] = info['escorted_mbpd']
+        rec['escorted_kind'] = info['escorted_kind']
+        rec['escorted_source_id'] = info['escorted_source_id']
+        rec['assisted_per_day'] = info['assisted_per_day']
+        rec['assisted_kind'] = info['assisted_kind']
+        delta = rec.get('delta_mbpd')
+        esc = info['escorted_mbpd']
+        if delta is not None and esc is not None:
+            delta_eff = max(0.0, float(delta) - float(esc))
+            rec['delta_escort_mbpd'] = _round(delta_eff, 4)
+            rec['model_escort_usd'] = _round(_eq_price(p0, q_world, delta_eff, eps), 2)
+        else:
+            rec['delta_escort_mbpd'] = None
+            rec['model_escort_usd'] = None
+        brent = rec.get('brent')
+        me = rec['model_escort_usd']
+        rec['gap_escort_usd'] = (_round(me - brent, 2)
+                                 if (me is not None and brent is not None) else None)
+
+    last = days[-1] if days else {}
+    latest_info = escort_lookup(last.get('date') or (payload.get('asof') or ''), windows)
+    # Headline escort figures: prefer the newest ship window (may be after PortWatch asof)
+    # and the newest barrel report, which may be carried.
+    newest_win = windows[-1] if windows else None
+    latest_rep = None
+    for rep in ESCORT_BARREL_REPORTS:
+        latest_rep = rep
+    # Official quarterly with a same-period-ish escort rate (Aug 10 mb/d overlaps 3Q26)
+    eq = payload.setdefault('equilibrium', {})
+    official = dict(eq.get('official_quarterly') or {})
+    summer = next((r for r in ESCORT_BARREL_REPORTS if r['source_id'] == 'telegraph-2026-08-20'), None)
+    official['without_escort'] = {
+        'delta_mbpd': official.get('delta_mbpd'),
+        'model_usd': official.get('model_usd'),
+        'label': 'Không tính hộ tống',
+    }
+    if official.get('delta_mbpd') is not None and summer:
+        d_eff = max(0.0, float(official['delta_mbpd']) - float(summer['mbpd']))
+        official['with_escort'] = {
+            'Q_escort_mbpd': summer['mbpd'],
+            'delta_eff_mbpd': _round(d_eff, 3),
+            'model_usd': _round(_eq_price(p0, q_world, d_eff, eps), 2),
+            'kind': summer['kind'],
+            'period_note': 'Dùng mức khoảng 10 triệu thùng/ngày do quan chức Mỹ nêu (Axios/The Telegraph 20/08/2026), trùng quý 3/2026 hơn số tuần 24/11. Đây không phải số thùng chính thức của EIA.',
+            'label': 'Có hộ tống (mức mùa hè 2026, cùng kỳ quý hơn)',
+        }
+    else:
+        official['with_escort'] = None
+    official['period_mismatch_note'] = (
+        'Số 15,43 triệu thùng/ngày (CENTCOM, tuần trước 24/11) không cùng kỳ với lưu lượng EIA quý 3/2026 (9,1 mb/d), nên không trừ trực tiếp vào Δ quý.'
+    )
+    eq['official_quarterly'] = official
+
+    daily = dict(eq.get('latest_daily') or {})
+    daily['without_escort'] = {
+        'delta_mbpd': daily.get('delta_mbpd'),
+        'model_usd': daily.get('model_usd'),
+        'label': 'Không tính hộ tống',
+    }
+    if last.get('model_escort_usd') is not None:
+        daily['with_escort'] = {
+            'Q_escort_mbpd': last.get('escorted_mbpd'),
+            'delta_eff_mbpd': last.get('delta_escort_mbpd'),
+            'model_usd': last.get('model_escort_usd'),
+            'kind': last.get('escorted_kind'),
+            'gap_usd': last.get('gap_escort_usd'),
+            'label': 'Có hộ tống',
+            'note': (latest_info.get('escorted_note') or '') + (
+                ' EIA cảnh báo AIS Hormuz từ cuối 2/2026 rất không tin cậy; nhiều đoàn hộ tống tắt AIS, nên Δ từ AIS có thể lớn hơn thực tế. '
+                'Nếu một phần lưu lượng hộ tống đã có trong AIS thì Δ_eff có thể bị trừ trùng.'
+            ),
+        }
+    else:
+        daily['with_escort'] = {
+            'Q_escort_mbpd': latest_info.get('escorted_mbpd'),
+            'delta_eff_mbpd': None,
+            'model_usd': None,
+            'kind': latest_info.get('escorted_kind'),
+            'label': 'Có hộ tống',
+            'note': 'Chưa tính được giá có hộ tống cho ngày này (thiếu Δ hoặc thiếu số thùng hộ tống).',
+        }
+    eq['latest_daily'] = daily
+    eq['formula_escort'] = (
+        'Có hộ tống: Δ_eff = max(0, Δ − Q_hộ_tống), rồi P_eq,escort = P0 × [Q_world / (Q_world − Δ_eff)]^(1/(ε_s+ε_d)). '
+        'Q_hộ_tống chỉ lấy từ số liệu đã công bố (hoặc mang số tuần/giai đoạn gần nhất khi chưa có số mới), không suy từ số tàu × sức chở VLCC.'
+    )
+    eq['formula'] = (
+        'P_eq = P0 × [Q_world / (Q_world − Δ)]^(1 / (ε_s + ε_d)), '
+        'với Δ = Q_base − Q_t (không tính hộ tống). '
+        + eq['formula_escort']
+    )
+    eq['formula_latexish'] = (
+        'P_{eq}=P_0\\times[Q_w/(Q_w-\\Delta)]^{1/(\\varepsilon_s+\\varepsilon_d)}, '
+        '\\Delta=Q_{base}-Q_t;\\ '
+        '\\Delta_{eff}=\\max(0,\\Delta-Q_{escort})'
+    )
+
+    # Compact daily history for the chart (also kept on each days[] row).
+    history = []
+    for rec in days:
+        if rec.get('model_usd') is None and rec.get('model_escort_usd') is None and rec.get('brent') is None:
+            continue
+        history.append({
+            'date': rec['date'],
+            'brent': rec.get('brent'),
+            'model_usd': rec.get('model_usd'),
+            'model_escort_usd': rec.get('model_escort_usd'),
+            'delta_mbpd': rec.get('delta_mbpd'),
+            'delta_escort_mbpd': rec.get('delta_escort_mbpd'),
+            'escorted_mbpd': rec.get('escorted_mbpd'),
+            'escorted_kind': rec.get('escorted_kind'),
+            'assisted_per_day': rec.get('assisted_per_day'),
+        })
+    eq['history'] = history
+    eq['history_note'] = (
+        'Chuỗi ngày được tính lại mỗi lần làm mới (PortWatch + FRED + số hộ tống). '
+        'Bản ghi cuối cùng được lưu trong data/hormuz-seed.json và bản last-good (hormuz-cache.json).'
+    )
+
+    # Headline "now" uses the newest reported ship window and the current barrel rule.
+    today = (payload.get('asof') or (days[-1]['date'] if days else None))
+    # If JMIC windows extend past PortWatch asof, surface that later date as escort_asof.
+    escort_asof = today
+    if newest_win:
+        escort_asof = max(escort_asof or '', newest_win['end'])
+    head = escort_lookup(escort_asof, windows) if escort_asof else latest_info
+
+    payload['escort'] = {
+        'status': ESCORT_CONTEXT['status'],
+        'asof': escort_asof,
+        'headline_vi': ESCORT_CONTEXT['headline_vi'],
+        'operations': ESCORT_CONTEXT['operations'],
+        'latest': {
+            'escorted_mbpd': head.get('escorted_mbpd'),
+            'escorted_kind': head.get('escorted_kind'),
+            'escorted_note': head.get('escorted_note'),
+            'escorted_source_id': head.get('escorted_source_id'),
+            'escorted_barrels_per_day': (int(round(head['escorted_mbpd'] * 1_000_000))
+                                         if head.get('escorted_mbpd') is not None else None),
+            'assisted_per_day': (newest_win or {}).get('assisted_per_day') if newest_win else head.get('assisted_per_day'),
+            'assisted_window': ({'start': newest_win['start'], 'end': newest_win['end'],
+                                 'total': newest_win.get('total'), 'hours': newest_win.get('hours'),
+                                 'update': newest_win.get('update')} if newest_win else None),
+            'assisted_kind': 'reported' if newest_win else 'none',
+            'baseline_vessels_per_day_2025': next(
+                (a.get('baseline_vessels_per_day_2025') for a in reversed(jmic.get('advisories') or JMIC_ADVISORY_SEED)
+                 if a.get('baseline_vessels_per_day_2025')),
+                138,
+            ),
+        },
+        'barrel_reports': [
+            {k: r[k] for k in ('start', 'end', 'mbpd', 'kind', 'raw', 'source_id', 'note')}
+            for r in ESCORT_BARREL_REPORTS
+        ],
+        'transit_windows': windows,
+        'sources': ESCORT_SOURCES,
+        'jmic': {
+            'live_update': (jmic.get('live') or {}).get('update'),
+            'live_url': (jmic.get('live') or {}).get('url'),
+            'pdftotext': jmic.get('pdftotext'),
+            'errors': jmic.get('errors') or [],
+            'advisories': [
+                {'update': a.get('update'), 'published': a.get('published'), 'url': a.get('url'),
+                 'threat': a.get('threat')}
+                for a in (jmic.get('advisories') or [])
+            ],
+        },
+        'method': (
+            'Số thùng/ngày lấy từ công bố chính thức (CENTCOM 108 triệu thùng/tuần; quan chức Mỹ khoảng 10 triệu thùng/ngày từ tháng 5). '
+            'Không nhân số lượt tàu với sức chở VLCC/Suezmax vì “U.S.-assisted transits” gồm cả tàu vào (thường rỗng) và tàu không chở dầu. '
+            'Số lượt tàu hộ tống lấy từ JMIC (US NCAGS), công khai. '
+            'Trước 01/05/2026 không có số thùng/ngày được công bố (tháng 3 Hải quân Mỹ từng từ chối hộ tống).'
+        ),
+    }
+
+    avail = payload.setdefault('availability', {})
+    avail['escort_assisted_transits'] = 'real'
+    avail['escort_barrels_official'] = 'real'
+    avail['escort_barrels_carried_forward'] = 'carried'
+    avail['equilibrium_price_with_escort'] = 'model'
+
+    sources = payload.setdefault('sources', [])
+    already = {s.get('id') for s in sources}
+    for src in ESCORT_SOURCES:
+        if src['id'] not in already:
+            sources.append({'id': src['id'], 'name': src['name'], 'url': src['url'], 'date': src['date']})
+    return payload
+
 
 PORTWATCH_QUERY = (
     'https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/'
@@ -444,7 +1184,7 @@ def build_payload(portwatch, fred, bwet, eia_api, fetched_at, stale=False):
         'equilibrium_price': 'model',
     }
 
-    return {
+    payload = {
         'ok': True,
         'fetched_at': fetched_at,
         'stale': stale,
@@ -558,6 +1298,10 @@ def build_payload(portwatch, fred, bwet, eia_api, fetched_at, stale=False):
         'portwatch_end': rows[-1]['date'],
         'portwatch_truncated': portwatch.get('exceeded', False),
     }
+    try:
+        return apply_escort(payload)
+    except Exception:
+        return payload
 
 
 def _read_json(path):
@@ -622,7 +1366,30 @@ def _refresh():
         eia_api = {'ok': False, 'error': str(e)[:160],
                    'note': 'Không có đường EIA API không cần khóa. Số liệu quý lấy từ trang STEO công bố.'}
     fetched_at = _now_iso()
-    return build_payload(portwatch, fred, bwet, eia_api, fetched_at, stale=False)
+    try:
+        jmic = fetch_jmic()
+    except Exception as e:
+        jmic = {'ok': False, 'live': None, 'advisories': list(JMIC_ADVISORY_SEED),
+                'errors': [str(e)[:200]], 'pdftotext': bool(_which_pdftotext())}
+    payload = build_payload(portwatch, fred, bwet, eia_api, fetched_at, stale=False)
+    try:
+        payload = apply_escort(payload, jmic)
+    except Exception as e:
+        # Escort must never take down the Hormuz page.
+        payload.setdefault('escort', {
+            'status': ESCORT_CONTEXT['status'],
+            'asof': ESCORT_CONTEXT['asof'],
+            'headline_vi': ESCORT_CONTEXT['headline_vi'],
+            'error': str(e)[:200],
+        })
+        try:
+            payload = apply_escort(payload, {'ok': False, 'live': None,
+                                            'advisories': list(JMIC_ADVISORY_SEED),
+                                            'errors': [str(e)[:200]],
+                                            'pdftotext': bool(_which_pdftotext())})
+        except Exception:
+            pass
+    return payload
 
 
 _refreshing = False
@@ -718,6 +1485,12 @@ if __name__ == '__main__':
           'daily model', eq['latest_daily'])
     print('bwet', p['freight_insurance']['bwet'])
     print('eia_api', p['eia_api'])
+    esc = p.get('escort') or {}
+    latest_esc = esc.get('latest') or {}
+    print('escort status', esc.get('status'), 'asof', esc.get('asof'),
+          'mbpd', latest_esc.get('escorted_mbpd'), 'kind', latest_esc.get('escorted_kind'),
+          'assisted', latest_esc.get('assisted_per_day'))
+    print('eq with escort', (p.get('equilibrium') or {}).get('latest_daily', {}).get('with_escort'))
     try:
         write_seed()
         print('seed written', SEED_PATH)
