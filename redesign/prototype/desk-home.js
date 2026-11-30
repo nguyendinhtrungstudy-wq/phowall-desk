@@ -5,11 +5,22 @@ const {mount, groups, stockLink, showStatus, esc, icon} = window.Desk;
 const watch = () => PW.watch.get();
 mount();
 const $ = (selector) => document.querySelector(selector);
+const editionDate = $('#edition-date');
+const dayFormat = new Intl.DateTimeFormat('vi-VN',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'});
+function updateEditionDate() {
+  const now = new Date();
+  editionDate.dateTime = now.toISOString();
+  editionDate.textContent = dayFormat.format(now);
+}
+updateEditionDate();
+document.addEventListener('visibilitychange', () => { if (!document.hidden) updateEditionDate(); });
+$('#edition-search').addEventListener('click', () => Desk.openSearch());
 const indices = [['.SPX','S&P 500'], ['.IXIC','Nasdaq'], ['.DJI','Dow Jones'], ['.RUT','Russell 2000'], ['.VIX','VIX']];
 const bitcoin = 'BTC.CM=';
 const tape = [['.SPX','S&P 500'],['.NDX','Nasdaq 100'],['.DJI','Dow 30'],['.RUT','Russell 2000'],['.VIX','VIX'],['US10Y','US 10Y'],['.DXY','DXY'],['FUT:ES','ES'],['FUT:NQ','NQ'],['FUT:YM','YM'],['FUT:RTY','RTY'],['@CL.1','Dầu WTI'],['@GC.1','Vàng'],[bitcoin,'Bitcoin'],['NVDA','NVDA'],['AAPL','AAPL'],['TSLA','TSLA']];
 const filters = [['markets','Thị trường'],['investing','Đầu tư & tài chính'],['tech','Công nghệ'],['marketwatch','MarketWatch']];
-const number = (value, digits = 2) => value != null && Number.isFinite(Number(value)) ? new Intl.NumberFormat('en-US',{minimumFractionDigits: digits,maximumFractionDigits: digits}).format(value) : '—';
+const formatPrices = [2,3].map(digits => new Intl.NumberFormat('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits}));
+const number = (value, digits = 2) => value != null && Number.isFinite(Number(value)) ? formatPrices[digits-2].format(value) : '—';
 const dateFormat = new Intl.DateTimeFormat('vi-VN', {day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'});
 const date = (value) => {
   const parsed = new Date(value);
@@ -196,48 +207,53 @@ function updateQuoteValues(items = document.querySelectorAll('[data-quote]')) {
     const quotes = onTape ? tapeQuotes : overviewQuotes;
     const meta = onTape ? tapeMeta : overviewMeta;
     const snapshot = PW.q(quotes,symbol);
-    let entry, live = false, venue, time, venueText, delayed = false;
+    let entry, live = false, title, venueText;
     if (role === 'fut') {
       entry = snapshot;
-      venue = 'CNBC';
-      time = snapshot?.time;
       venueText = PW.FUT_DELAY_LABEL;
-      delayed = true;
-      el.title = stamp('CNBC · ' + PW.FUT_DELAY_LABEL, time);
+      title = stamp('CNBC · ' + PW.FUT_DELAY_LABEL, snapshot?.time);
     } else if (role === 'proxy') {
       const resolved = PW.proxyQuote(snapshot, marketTicks.get(symbol), now);
       entry = resolved;
       live = !!resolved.live;
-      venue = resolved.source || 'CNBC';
-      time = resolved.time;
+      const venue = resolved.source || 'CNBC';
       venueText = onTape ? resolved.shortLabel : resolved.label;
-      el.title = stamp((resolved.open ? venue + ' · ' + PW.PROXY_LIVE_LABEL : resolved.label), time);
+      title = stamp(resolved.open ? venue + ' · ' + PW.PROXY_LIVE_LABEL : resolved.label, resolved.time);
     } else {
       const directBitcoin = symbol === bitcoin;
       const tick = marketTicks.get(symbol);
       const activeTick = stream.state === 'live' && stream.session === true && tick && recent(tick.t,now);
       live = directBitcoin ? bitcoinQuote?.live && recent(bitcoinQuote.time,now) : activeTick;
-      venue = directBitcoin ? 'Coinbase' : activeTick ? 'Finnhub IEX' : 'CNBC';
+      const venue = directBitcoin ? 'Coinbase' : activeTick ? 'Finnhub IEX' : 'CNBC';
       entry = directBitcoin ? bitcoinQuote : activeTick
         ? {last:tick.p,changePct:snapshot?.prevClose > 0 ? (tick.p / snapshot.prevClose - 1)*100 : tick.pct}
         : snapshot;
-      delayed = !directBitcoin && !activeTick && !!entry && (meta.stale || entry.realTime === false || entry.realTime === 'false' ||
+      const delayed = !directBitcoin && !activeTick && !!entry && (meta.stale || entry.realTime === false || entry.realTime === 'false' ||
         (entry.realTime == null && meta.fresh === 'delayed'));
-      time = directBitcoin ? bitcoinQuote?.time : activeTick ? tick.t : snapshot?.time;
+      const time = directBitcoin ? bitcoinQuote?.time : activeTick ? tick.t : snapshot?.time;
       const state = live ? 'Trực tiếp' : !entry ? 'Chưa tải được giá' : delayed ? meta.stale ? 'Bản lưu cũ' : 'Có độ trễ' : 'Báo giá gần nhất';
-      el.title = stamp(venue+' · '+state,time);
+      title = stamp(venue+' · '+state,time);
       venueText = (activeTick ? 'IEX' : venue) + (delayed ? ' · '+(meta.stale ? 'Cũ' : 'Trễ') : '');
     }
+    if (el.title !== title) el.title = title;
     const venueEl = el.querySelector('[data-venue]');
     if (venueEl) {
-      venueEl.textContent = venueText;
-      venueEl.dataset.live = live ? '1' : '0';
+      if (venueEl.textContent !== venueText) venueEl.textContent = venueText;
+      const flag = live ? '1' : '0';
+      if (venueEl.dataset.live !== flag) venueEl.dataset.live = flag;
     }
     const price = el.querySelector('.tape-num, .watch-price, .market-price');
     const display = number(entry?.last, symbol === 'US10Y' || symbol === '.DXY' ? 3 : 2);
-    if (price) price.textContent = display + (symbol === 'US10Y' && display !== '—' ? '%' : '');
+    const priceLabel = display + (symbol === 'US10Y' && display !== '—' ? '%' : '');
+    if (price && price.textContent !== priceLabel) price.textContent = priceLabel;
     const change = el.querySelector('[data-delta], .market-card-bottom');
-    if (change) change.innerHTML = delta(entry?.changePct) + (change.classList.contains('market-card-bottom') ? range(entry) : '');
+    if (change) {
+      const markup = delta(entry?.changePct) + (change.classList.contains('market-card-bottom') ? range(entry) : '');
+      if (change.lastMarkup !== markup) {
+        change.innerHTML = markup;
+        change.lastMarkup = markup;
+      }
+    }
   });
 }
 async function loadQuotes(symbols) {
@@ -285,7 +301,7 @@ async function feed(name, limit) {
   return stories.filter(story => story?.title && link(story.link) !== '#');
 }
 function paintLead(items) {
-  const lead = items.find(story => story.image) || items[0];
+  const lead = items[0];
   if (!lead) return;
   const rest = items.filter(story => story !== lead);
   const summary = simpleText(lead.summary);
@@ -303,19 +319,20 @@ let currentFeed;
 let categoryRequest = 0;
 async function selectFeed(name) {
   const request = ++categoryRequest;
-  currentFeed = name;
   const container = $('#category-news');
+  const refresh = currentFeed === name && !!container.querySelector('a');
+  currentFeed = name;
   $('#all-category-news').href = '/news.html?feed=' + name;
   document.querySelectorAll('.category-chip').forEach(btn => btn.setAttribute('aria-pressed', String(btn.dataset.feed === name)));
   container.setAttribute('aria-busy', 'true');
-  showStatus(container, 'Đang tải bài viết…');
+  if (!refresh) showStatus(container, 'Đang tải bài viết…');
   try {
     const items = await feed(name, 3);
     if (request !== categoryRequest) return;
     if (items.length) container.innerHTML = items.slice(0, 3).map(brief).join('');
     else showStatus(container, 'Chưa có bài viết cho chủ đề này.');
   } catch {
-    if (request === categoryRequest) showStatus(container, 'Chưa tải được bài viết. Chọn lại chủ đề để thử lại.');
+    if (!refresh && request === categoryRequest) showStatus(container, 'Chưa tải được bài viết. Chọn lại chủ đề để thử lại.');
   } finally {
     if (request === categoryRequest) container.removeAttribute('aria-busy');
   }
