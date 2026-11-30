@@ -12,7 +12,7 @@ Serves ./public and a small JSON API that proxies FREE public US-market sources:
 Run:  python3 server.py [port]
 """
 import sys, os, re, json, math, time, gzip, io, zipfile, subprocess, tempfile, threading, traceback
-import urllib.request, urllib.parse, urllib.error, ssl
+import urllib.request, urllib.parse, urllib.error, ssl, http.cookiejar
 import xml.etree.ElementTree as ET
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from datetime import datetime, timedelta, timezone
@@ -127,6 +127,7 @@ def hydrate_persistent_cache():
             if cur is None or cur[0] < t:
                 _cache[key] = (t, v); n += 1
     n += _hydrate_liquidity_seed()
+    n += _hydrate_flow_seed()
     return n
 
 def _load_liquidity_seed():
@@ -161,6 +162,42 @@ def _hydrate_liquidity_seed():
             return 1
     return 0
 
+def _load_flow_seed():
+    path = os.path.join(DATA_DIR, 'flow_seed.json')
+    try:
+        d = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return None
+    rows = d.get('rows') or []
+    if not rows:
+        return None
+    return d
+
+def _flow_seed_timestamp(d):
+    try:
+        asof = (d or {}).get('asof')
+        return datetime.strptime(asof, '%Y-%m-%d').replace(tzinfo=timezone.utc).timestamp()
+    except Exception:
+        return time.time() - 8 * 86400
+
+def _hydrate_flow_seed():
+    """Committed last-good unusual-options snapshot so /api/flow is never an empty 403 hole after deploy."""
+    d = _load_flow_seed()
+    if not d: return 0
+    rows = d.get('rows') or []
+    syms = d.get('symbols') or FLOW_DEFAULT.split(',')
+    # FLOW_DEFAULT is defined later; fall back to the seed's own symbol list or a literal.
+    key_syms = ','.join(s.strip().upper() for s in syms if str(s).strip())
+    t = _flow_seed_timestamp(d)
+    n = 0
+    with _lock:
+        for key in ('flow:' + key_syms,):
+            cur = _cache.get(key)
+            if cur is None or (not cur[1] and rows) or cur[0] < t:
+                _cache[key] = (t, rows)
+                n += 1
+    return n
+
 def _cache_get(key, load_disk=False):
     with _lock:
         hit = _cache.get(key)
@@ -186,10 +223,18 @@ def _refresh_async(key, fn, persist):
         try:
             val = fn()
             t = time.time()
+            skip = False
             with _lock:
-                _cache[key] = (t, val)
-                _cache_err.pop(key, None)
-            if persist: _disk_write(key, t, val)
+                prev = _cache.get(key)
+                # Keep last-good non-empty snapshots (e.g. options flow) instead of persisting a successful empty list
+                if (val == [] or val == {}) and prev and prev[1]:
+                    _cache_err[key] = t
+                    skip = True
+                else:
+                    _cache[key] = (t, val)
+                    _cache_err.pop(key, None)
+            if not skip and persist:
+                _disk_write(key, t, val)
         except Exception as e:
             job['err'] = e
             with _lock:
@@ -942,12 +987,52 @@ def get_screener(exchange='nasdaq', sort='marketCap', order='desc', limit=50):
     return cached(f'scr:{exchange}:{sort}:{order}:{limit}', 300, go)
 
 def search_symbols(q):
-    d = nasdaq('/api/autocomplete/slookup/10?search=' + urllib.parse.quote(q))
-    out = []
-    for r in d.get('data') or []:
-        if r.get('asset') in ('STOCKS', 'ETF') and r.get('subCategory') in ('Common Stock', 'ETF', 'Exchange Traded Fund', 'ADR', 'Index Fund', None, ''):
-            out.append({'symbol': r['symbol'], 'name': r['name'], 'exchange': r.get('exchange'), 'asset': r.get('asset')})
-    return out[:8]
+    q = (q or '').strip()
+    if not q:
+        return []
+    try:
+        d = nasdaq('/api/autocomplete/slookup/10?search=' + urllib.parse.quote(q))
+        out = []
+        for r in d.get('data') or []:
+            if r.get('asset') in ('STOCKS', 'ETF') and r.get('subCategory') in ('Common Stock', 'ETF', 'Exchange Traded Fund', 'ADR', 'Index Fund', None, ''):
+                out.append({'symbol': r['symbol'], 'name': r['name'], 'exchange': r.get('exchange'), 'asset': r.get('asset')})
+        if out:
+            return out[:8]
+    except Exception:
+        out = []
+    # Nasdaq lookup 403s from some datacenter IPs; fall back to the cached local universe.
+    try:
+        uni = symbol_universe() or []
+    except Exception:
+        uni = []
+    u, lq = q.upper(), q.lower()
+    exact, pre, name_start, name_has = [], [], [], []
+    for it in uni:
+        sym = (it.get('symbol') or '').upper()
+        name = it.get('name') or ''
+        if not sym:
+            continue
+        if sym == u:
+            exact.append(it)
+        elif sym.startswith(u):
+            pre.append(it)
+        elif name.lower().startswith(lq):
+            name_start.append(it)
+        elif lq in name.lower():
+            name_has.append(it)
+        if len(exact) + len(pre) >= 24:
+            break
+    seen, res = set(), []
+    for bucket in (exact, pre, name_start, name_has):
+        for it in bucket:
+            sym = (it.get('symbol') or '').upper()
+            if not sym or sym in seen:
+                continue
+            seen.add(sym)
+            res.append({'symbol': sym, 'name': it.get('name'), 'exchange': it.get('exchange'), 'asset': it.get('asset')})
+            if len(res) >= 8:
+                return res
+    return res
 
 # ---------------------------------------------------------------- options: GEX + flow
 def norm_cdf(x): return 0.5 * (1 + math.erf(x / math.sqrt(2)))
@@ -975,26 +1060,136 @@ def bs_gamma(S, K, T, sig):
     d1 = (math.log(S / K) + (R_RATE + 0.5 * sig * sig) * T) / (sig * math.sqrt(T))
     return norm_pdf(d1) / (S * sig * math.sqrt(T))
 
+_yahoo_lock = threading.Lock()
+_yahoo_opener = None
+_yahoo_crumb = None
+_yahoo_crumb_t = 0.0
+
+def _yahoo_client(force=False):
+    """Browser-like Yahoo session (cookies + crumb). Nasdaq often 403s Render IPs; this is the fallback."""
+    global _yahoo_opener, _yahoo_crumb, _yahoo_crumb_t
+    with _yahoo_lock:
+        if not force and _yahoo_opener and _yahoo_crumb and (time.time() - _yahoo_crumb_t) < 1800:
+            return _yahoo_opener, _yahoo_crumb
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(
+            urllib.request.HTTPSHandler(context=SSL_CTX),
+            urllib.request.HTTPCookieProcessor(cj),
+        )
+        h = {'User-Agent': BROWSER_UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+             'Accept-Language': 'en-US,en;q=0.9'}
+        req = urllib.request.Request('https://finance.yahoo.com/quote/SPY/options', headers=h)
+        with opener.open(req, timeout=20) as r:
+            r.read(8192)
+        req = urllib.request.Request('https://query1.finance.yahoo.com/v1/test/getcrumb', headers={**h, 'Accept': 'text/plain'})
+        with opener.open(req, timeout=15) as r:
+            crumb = r.read().decode('utf-8', 'replace').strip()
+        if not crumb or crumb.startswith('{') or '<' in crumb:
+            raise RuntimeError('Yahoo crumb failed')
+        _yahoo_opener, _yahoo_crumb, _yahoo_crumb_t = opener, crumb, time.time()
+        return _yahoo_opener, _yahoo_crumb
+
+def _yahoo_json(url):
+    def once(opener, crumb):
+        sep = '&' if '?' in url else '?'
+        full = url + sep + 'crumb=' + urllib.parse.quote(crumb)
+        req = urllib.request.Request(full, headers={'User-Agent': BROWSER_UA, 'Accept': 'application/json'})
+        with opener.open(req, timeout=25) as r:
+            raw = r.read()
+            if r.headers.get('Content-Encoding') == 'gzip':
+                raw = gzip.decompress(raw)
+            return json.loads(raw.decode('utf-8', 'replace'))
+    opener, crumb = _yahoo_client()
+    try:
+        return once(opener, crumb)
+    except urllib.error.HTTPError as e:
+        if e.code not in (401, 403):
+            raise
+        opener, crumb = _yahoo_client(force=True)
+        return once(opener, crumb)
+
+def _opt_side(o):
+    return {'last': num(o.get('lastPrice')), 'bid': num(o.get('bid')), 'ask': num(o.get('ask')),
+            'vol': num(o.get('volume'), 0) or 0, 'oi': num(o.get('openInterest'), 0) or 0}
+
+def _chain_from_yahoo(sym, max_days=60):
+    sym = sym.upper()
+    d = _yahoo_json('https://query1.finance.yahoo.com/v7/finance/options/' + urllib.parse.quote(sym))
+    res = ((d.get('optionChain') or {}).get('result') or [None])[0]
+    if not res:
+        raise RuntimeError('Yahoo options empty')
+    quote = res.get('quote') or {}
+    spot = num(quote.get('regularMarketPrice') or quote.get('postMarketPrice') or quote.get('preMarketPrice'))
+    today = datetime.now().date()
+    cutoff = today + timedelta(days=max_days)
+    exps = []
+    for ts in res.get('expirationDates') or []:
+        try:
+            dt = datetime.fromtimestamp(int(ts), timezone.utc).date()
+        except Exception:
+            continue
+        if today - timedelta(days=1) <= dt <= cutoff:
+            exps.append(int(ts))
+    exps = exps[:6]
+    by_k = {}
+    def ingest(block):
+        ts = block.get('expirationDate')
+        if ts is None:
+            return
+        exp_s = datetime.fromtimestamp(int(ts), timezone.utc).strftime('%Y-%m-%d')
+        empty = {'last': None, 'bid': None, 'ask': None, 'vol': 0, 'oi': 0}
+        for side, key in (('c', 'calls'), ('p', 'puts')):
+            for o in block.get(key) or []:
+                K = num(o.get('strike'))
+                if K is None:
+                    continue
+                rec = by_k.setdefault((exp_s, K), {'exp': exp_s, 'K': K, 'c': dict(empty), 'p': dict(empty)})
+                rec[side] = _opt_side(o)
+    for block in res.get('options') or []:
+        ingest(block)
+    have = {int(b.get('expirationDate')) for b in (res.get('options') or []) if b.get('expirationDate') is not None}
+    for ts in exps:
+        if ts in have:
+            continue
+        d2 = _yahoo_json('https://query1.finance.yahoo.com/v7/finance/options/%s?date=%s' % (urllib.parse.quote(sym), ts))
+        res2 = ((d2.get('optionChain') or {}).get('result') or [None])[0]
+        if not res2:
+            continue
+        if not spot:
+            q2 = res2.get('quote') or {}
+            spot = num(q2.get('regularMarketPrice') or q2.get('postMarketPrice'))
+        for block in res2.get('options') or []:
+            ingest(block)
+    rows = [by_k[k] for k in sorted(by_k)]
+    if not rows or not spot:
+        raise RuntimeError('Yahoo options incomplete')
+    return {'spot': float(spot), 'rows': rows, 'source': 'Yahoo Finance options'}
+
 def get_chain(sym, max_days=60):
     sym = sym.upper()
     def go():
         today = datetime.now()
         to = today + timedelta(days=max_days)
-        d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all")
-        data = d.get('data') or {}
-        m = re.search(r'\$([\d,\.]+)', data.get('lastTrade') or '')
-        spot = num(m.group(1)) if m else None
-        rows, cur_exp = [], None
-        for r in ((data.get('table') or {}).get('rows') or []):
-            if r.get('expirygroup'):
-                try: cur_exp = datetime.strptime(r['expirygroup'], '%B %d, %Y')
-                except Exception: cur_exp = None
-                continue
-            if cur_exp is None or r.get('strike') is None: continue
-            rows.append({'exp': cur_exp.strftime('%Y-%m-%d'), 'K': num(r['strike']),
-                         'c': {'last': num(r['c_Last']), 'bid': num(r['c_Bid']), 'ask': num(r['c_Ask']), 'vol': num(r['c_Volume'], 0), 'oi': num(r['c_Openinterest'], 0)},
-                         'p': {'last': num(r['p_Last']), 'bid': num(r['p_Bid']), 'ask': num(r['p_Ask']), 'vol': num(r['p_Volume'], 0), 'oi': num(r['p_Openinterest'], 0)}})
-        return {'spot': spot, 'rows': rows}
+        try:
+            d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all")
+            data = d.get('data') or {}
+            m = re.search(r'\$([\d,\.]+)', data.get('lastTrade') or '')
+            spot = num(m.group(1)) if m else None
+            rows, cur_exp = [], None
+            for r in ((data.get('table') or {}).get('rows') or []):
+                if r.get('expirygroup'):
+                    try: cur_exp = datetime.strptime(r['expirygroup'], '%B %d, %Y')
+                    except Exception: cur_exp = None
+                    continue
+                if cur_exp is None or r.get('strike') is None: continue
+                rows.append({'exp': cur_exp.strftime('%Y-%m-%d'), 'K': num(r['strike']),
+                             'c': {'last': num(r['c_Last']), 'bid': num(r['c_Bid']), 'ask': num(r['c_Ask']), 'vol': num(r['c_Volume'], 0), 'oi': num(r['c_Openinterest'], 0)},
+                             'p': {'last': num(r['p_Last']), 'bid': num(r['p_Bid']), 'ask': num(r['p_Ask']), 'vol': num(r['p_Volume'], 0), 'oi': num(r['p_Openinterest'], 0)}})
+            if rows and spot:
+                return {'spot': spot, 'rows': rows, 'source': 'Nasdaq option chain'}
+        except Exception:
+            pass
+        return _chain_from_yahoo(sym, max_days)
     return cached('chain:' + sym, 120, go)
 
 def mid_price(o):
@@ -1056,12 +1251,23 @@ def compute_gex(sym):
             'asOf': datetime.now().isoformat(timespec='seconds'), 'contracts': len(opts)}
 
 def compute_flow(symbols, min_premium=250_000):
-    out = []
-    for sym in symbols:
-        try: ch = get_chain(sym, max_days=45)
-        except Exception: continue
-        S = ch['spot']
-        for r in ch['rows']:
+    out, fetched, failed = [], 0, []
+    symbols = [s.strip().upper() for s in symbols if str(s).strip()]
+    def one(sym):
+        try:
+            return sym, get_chain(sym, max_days=45), None
+        except Exception as e:
+            return sym, None, e
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(min(6, max(1, len(symbols)))) as ex:
+        results = list(ex.map(one, symbols))
+    for sym, ch, err in results:
+        if err or not ch:
+            failed.append('%s: %s' % (sym, err or 'empty'))
+            continue
+        fetched += 1
+        S = ch.get('spot')
+        for r in ch.get('rows') or []:
             for side in ('c', 'p'):
                 o = r[side]; vol, oi = o['vol'] or 0, o['oi'] or 0
                 px = mid_price(o) or o.get('last')
@@ -1069,9 +1275,12 @@ def compute_flow(symbols, min_premium=250_000):
                 prem = vol * px * 100
                 ratio = vol / max(oi, 1)
                 if prem >= min_premium and ratio >= 0.8:
-                    out.append({'symbol': sym.upper(), 'exp': r['exp'], 'strike': r['K'], 'type': 'CALL' if side == 'c' else 'PUT',
+                    out.append({'symbol': sym, 'exp': r['exp'], 'strike': r['K'], 'type': 'CALL' if side == 'c' else 'PUT',
                                 'volume': vol, 'oi': oi, 'volOi': round(ratio, 2), 'price': px, 'premium': prem, 'spot': S,
                                 'otmPct': ((r['K'] - S) / S * 100) if S else None})
+    if fetched == 0:
+        detail = '; '.join(failed)[:240] or 'Nasdaq/Yahoo lỗi'
+        raise RuntimeError('Không lấy được chuỗi quyền chọn (%s).' % detail)
     out.sort(key=lambda x: -x['premium'])
     return out[:80]
 
@@ -2811,9 +3020,27 @@ def api(path, q):
         return cached('gex:' + g('symbol', 'SPY').upper(), 180, lambda: compute_gex(g('symbol', 'SPY')),
                       persist=True, max_stale=1800, bg_refresh=True, wait=10)
     if path == '/api/flow':
-        syms = (g('symbols') or FLOW_DEFAULT).split(',')
-        return cached('flow:' + ','.join(syms), 240, lambda: compute_flow(syms),
-                      persist=True, max_stale=1800, bg_refresh=True, wait=10)
+        syms = [s.strip().upper() for s in (g('symbols') or FLOW_DEFAULT).split(',') if s.strip()] or FLOW_DEFAULT.split(',')
+        key = 'flow:' + ','.join(syms)
+        try:
+            rows = cached(key, 240, lambda: compute_flow(syms),
+                          persist=True, max_stale=7 * 86400, bg_refresh=True, wait=10)
+        except Exception:
+            seed = _load_flow_seed()
+            if seed and seed.get('rows'):
+                _note(_flow_seed_timestamp(seed), True)
+                return seed['rows']
+            raise
+        if not rows:
+            hit = _cache_get(key, load_disk=True)
+            if hit and hit[1]:
+                _note(hit[0], True)
+                return hit[1]
+            seed = _load_flow_seed()
+            if seed and seed.get('rows'):
+                _note(_flow_seed_timestamp(seed), True)
+                return seed['rows']
+        return rows
     if path == '/api/rrg':
         syms = (g('symbols') or ','.join(SECTORS)).split(',')
         return cached('rrg:' + ','.join(syms) + (g('bench') or ''), 1800, lambda: compute_rrg(syms, g('bench', 'SPY')),
@@ -2897,7 +3124,7 @@ def warmer_loop():
         ('rrg', lambda: cached('rrg:' + ','.join(SECTORS), 1800, lambda: compute_rrg(list(SECTORS), 'SPY'),
                                persist=True, max_stale=6 * 3600, bg_refresh=True, wait=90)),
         ('flow', lambda: cached('flow:' + FLOW_DEFAULT, 240, lambda: compute_flow(FLOW_DEFAULT.split(',')),
-                                persist=True, max_stale=1800, bg_refresh=True, wait=90)),
+                                persist=True, max_stale=7 * 86400, bg_refresh=True, wait=90)),
         ('gex', lambda: cached('gex:SPY', 180, lambda: compute_gex('SPY'), persist=True, max_stale=1800, bg_refresh=True, wait=90)),
         ('congress', lambda: cached('congress:20', 1800, lambda: congress_recent(20), persist=True, max_stale=6 * 3600, bg_refresh=True, wait=90)),
         ('news', lambda: get_news('top', None, 40)),
