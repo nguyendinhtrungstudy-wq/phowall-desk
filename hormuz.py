@@ -11,6 +11,7 @@ Public sources:
   JMIC/UKMTO public advisories (U.S.-facilitated transit counts, US NCAGS)
   CENTCOM / CBS (weekly escorted crude barrels, when published)
   Axios / The Telegraph (May–August 2026 escorted-barrel range, when published)
+  Google News / Reuters RSS (escort barrel figures parsed from public headlines, ~30 min)
 
 Unavailable from any free legal source used here:
   per-ship owner, operator, flag; per-ship war-risk premium; per-ship freight;
@@ -20,6 +21,11 @@ from __future__ import annotations
 
 import csv, io, json, os, re, ssl, subprocess, tempfile, threading, time, urllib.error, urllib.request
 from datetime import datetime, timedelta, timezone
+from copy import deepcopy
+try:
+    from hormuz_news import get_escort_news
+except ImportError:
+    get_escort_news = None
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(ROOT, 'data')
@@ -529,12 +535,119 @@ def fetch_jmic():
     }
 
 
-def _barrel_report_for_day(day):
-    for rep in ESCORT_BARREL_REPORTS:
+def _shift_day(day, days):
+    return (datetime.strptime(day, '%Y-%m-%d').date() + timedelta(days=days)).isoformat()
+
+
+def _barrel_report_for_day(day, reports=None):
+    reports = ESCORT_BARREL_REPORTS if reports is None else reports
+    hit = None
+    for rep in reports:
         end = rep['end'] or '9999-12-31'
         if rep['start'] <= day <= end:
-            return rep
-    return None
+            hit = rep
+    return hit
+
+
+def _reports_with_news(news):
+    """Merge auto-accepted news daily figures onto the curated barrel reports.
+
+    Last matching report wins, so accepted news (appended last) overrides the
+    open-ended CENTCOM carry for the same days. Unconfirmed items are ignored.
+    """
+    reports = [dict(r) for r in ESCORT_BARREL_REPORTS]
+    points = []
+    for p in (news or {}).get('accepted') or []:
+        daily = p.get('daily_mbpd')
+        for_date = p.get('for_date')
+        try:
+            daily = float(daily) if daily is not None else None
+        except (TypeError, ValueError):
+            daily = None
+        if daily is None or not for_date or not (0.1 <= daily <= 40):
+            continue
+        points.append(dict(p, daily_mbpd=daily))
+    points.sort(key=lambda p: p['for_date'])
+    if not points:
+        return reports
+    for i, p in enumerate(points):
+        start = p['for_date']
+        nxt = points[i + 1]['for_date'] if i + 1 < len(points) else None
+        reports.append({
+            'start': start,
+            'end': start,
+            'mbpd': p['daily_mbpd'],
+            'kind': 'reported',
+            'raw': p.get('title') or '',
+            'source_id': 'news-' + str(p.get('id') or start),
+            'note': 'Tin đã xác nhận: %s' % (p.get('title') or start),
+            'url': p.get('url'),
+            'published': p.get('published'),
+        })
+        carry_start = _shift_day(start, 1)
+        carry_end = _shift_day(nxt, -1) if nxt else None
+        if carry_end is None or carry_start <= carry_end:
+            reports.append({
+                'start': carry_start,
+                'end': carry_end,
+                'mbpd': p['daily_mbpd'],
+                'kind': 'carried',
+                'raw': p.get('title') or '',
+                'source_id': 'news-' + str(p.get('id') or start),
+                'note': 'Mang số thùng ngày %s (tin đã xác nhận) sang các ngày sau, chưa có số mới.' % start,
+                'url': p.get('url'),
+                'published': p.get('published'),
+            })
+    return reports
+
+
+def _public_news(news, reports=None):
+    news = news or {}
+    accepted = list(news.get('accepted') or [])
+    unconfirmed = list(news.get('unconfirmed') or [])
+
+    def recency(p):
+        return p.get('published') or p.get('for_date') or ''
+
+    accepted_sorted = sorted(accepted, key=recency, reverse=True)
+    latest_daily = next((p for p in accepted_sorted if p.get('daily_mbpd') is not None), None)
+    latest_avg7 = next((p for p in accepted_sorted if p.get('avg7_mbpd') is not None), None)
+    return {
+        'scanned_at': news.get('scanned_at'),
+        'ttl_sec': news.get('ttl_sec') or 1800,
+        'stale': bool(news.get('stale')),
+        'cache': news.get('cache'),
+        'feeds_ok': news.get('feeds_ok'),
+        'feeds_tried': news.get('feeds_tried'),
+        'latest_daily': latest_daily,
+        'latest_avg7': latest_avg7,
+        'accepted': accepted_sorted[:12],
+        'unconfirmed': sorted(unconfirmed, key=recency, reverse=True)[:8],
+        'errors': (news.get('errors') or [])[:6],
+    }
+
+
+def _jmic_from_payload(payload):
+    esc = payload.get('escort') or {}
+    pub = esc.get('jmic') or {}
+    windows = esc.get('transit_windows') or []
+    advisories = []
+    for w in windows:
+        advisories.append({
+            'update': w.get('update'),
+            'url': w.get('source_url') or w.get('url'),
+            'published': w.get('published'),
+            'windows': [w],
+        })
+    if not advisories:
+        advisories = list(JMIC_ADVISORY_SEED)
+    return {
+        'ok': True,
+        'live': {'update': pub.get('live_update'), 'url': pub.get('live_url')},
+        'advisories': advisories,
+        'errors': pub.get('errors') or [],
+        'pdftotext': pub.get('pdftotext'),
+    }
 
 
 def _assisted_for_day(day, windows):
@@ -571,9 +684,9 @@ def _merged_escort_windows(jmic):
     return sorted(merged.values(), key=lambda w: w['start'])
 
 
-def escort_lookup(day, windows):
+def escort_lookup(day, windows, reports=None):
     """Return the barrel rate and ship-count (if any) used for a calendar day."""
-    rep = _barrel_report_for_day(day)
+    rep = _barrel_report_for_day(day, reports)
     win = _assisted_for_day(day, windows)
     out = {
         'date': day,
@@ -599,11 +712,13 @@ def escort_lookup(day, windows):
     return out
 
 
-def apply_escort(payload, jmic=None):
+def apply_escort(payload, jmic=None, news=None):
     """Add escort volumes and with/without-escort equilibrium prices. Never fails the page."""
     jmic = jmic or {'ok': True, 'live': None, 'advisories': list(JMIC_ADVISORY_SEED),
                     'errors': [], 'pdftotext': bool(_which_pdftotext())}
     windows = _merged_escort_windows(jmic)
+    reports = _reports_with_news(news)
+    news_pub = _public_news(news, reports)
     assumptions = payload.get('assumptions') or {}
     p0 = (payload.get('equilibrium') or {}).get('inputs', {}).get('P0_usd') or assumptions.get('p0_brent')
     q_world = assumptions.get('world_supply_mbpd')
@@ -614,7 +729,7 @@ def apply_escort(payload, jmic=None):
 
     days = payload.get('days') or []
     for rec in days:
-        info = escort_lookup(rec['date'], windows)
+        info = escort_lookup(rec['date'], windows, reports)
         rec['escorted_mbpd'] = info['escorted_mbpd']
         rec['escorted_kind'] = info['escorted_kind']
         rec['escorted_source_id'] = info['escorted_source_id']
@@ -635,13 +750,10 @@ def apply_escort(payload, jmic=None):
                                  if (me is not None and brent is not None) else None)
 
     last = days[-1] if days else {}
-    latest_info = escort_lookup(last.get('date') or (payload.get('asof') or ''), windows)
+    latest_info = escort_lookup(last.get('date') or (payload.get('asof') or ''), windows, reports)
     # Headline escort figures: prefer the newest ship window (may be after PortWatch asof)
     # and the newest barrel report, which may be carried.
     newest_win = windows[-1] if windows else None
-    latest_rep = None
-    for rep in ESCORT_BARREL_REPORTS:
-        latest_rep = rep
     # Official quarterly with a same-period-ish escort rate (Aug 10 mb/d overlaps 3Q26)
     eq = payload.setdefault('equilibrium', {})
     official = dict(eq.get('official_quarterly') or {})
@@ -699,7 +811,7 @@ def apply_escort(payload, jmic=None):
     eq['latest_daily'] = daily
     eq['formula_escort'] = (
         'Có hộ tống: Δ_eff = max(0, Δ − Q_hộ_tống), rồi P_eq,escort = P0 × [Q_world / (Q_world − Δ_eff)]^(1/(ε_s+ε_d)). '
-        'Q_hộ_tống chỉ lấy từ số liệu đã công bố (hoặc mang số tuần/giai đoạn gần nhất khi chưa có số mới), không suy từ số tàu × sức chở VLCC.'
+        'Q_hộ_tống chỉ lấy từ số liệu đã công bố, tin đã xác nhận, hoặc mang số gần nhất khi chưa có số mới; không suy từ số tàu × sức chở VLCC.'
     )
     eq['formula'] = (
         'P_eq = P0 × [Q_world / (Q_world − Δ)]^(1 / (ε_s + ε_d)), '
@@ -740,7 +852,10 @@ def apply_escort(payload, jmic=None):
     escort_asof = today
     if newest_win:
         escort_asof = max(escort_asof or '', newest_win['end'])
-    head = escort_lookup(escort_asof, windows) if escort_asof else latest_info
+    news_day = (news_pub.get('latest_daily') or {}).get('for_date')
+    if news_day:
+        escort_asof = max(escort_asof or '', news_day)
+    head = escort_lookup(escort_asof, windows, reports) if escort_asof else latest_info
 
     payload['escort'] = {
         'status': ESCORT_CONTEXT['status'],
@@ -764,11 +879,16 @@ def apply_escort(payload, jmic=None):
                  if a.get('baseline_vessels_per_day_2025')),
                 138,
             ),
+            'news_daily_mbpd': (news_pub.get('latest_daily') or {}).get('daily_mbpd'),
+            'news_avg7_mbpd': (news_pub.get('latest_avg7') or {}).get('avg7_mbpd'),
+            'news_for_date': (news_pub.get('latest_daily') or {}).get('for_date'),
+            'news_scanned_at': news_pub.get('scanned_at'),
         },
         'barrel_reports': [
-            {k: r[k] for k in ('start', 'end', 'mbpd', 'kind', 'raw', 'source_id', 'note')}
-            for r in ESCORT_BARREL_REPORTS
+            {k: r.get(k) for k in ('start', 'end', 'mbpd', 'kind', 'raw', 'source_id', 'note', 'url', 'published')}
+            for r in reports
         ],
+        'news': news_pub,
         'transit_windows': windows,
         'sources': ESCORT_SOURCES,
         'jmic': {
@@ -786,7 +906,7 @@ def apply_escort(payload, jmic=None):
             'Số thùng/ngày lấy từ công bố chính thức (CENTCOM 108 triệu thùng/tuần; quan chức Mỹ khoảng 10 triệu thùng/ngày từ tháng 5). '
             'Không nhân số lượt tàu với sức chở VLCC/Suezmax vì “U.S.-assisted transits” gồm cả tàu vào (thường rỗng) và tàu không chở dầu. '
             'Số lượt tàu hộ tống lấy từ JMIC (US NCAGS), công khai. '
-            'Trước 01/05/2026 không có số thùng/ngày được công bố (tháng 3 Hải quân Mỹ từng từ chối hộ tống).'
+            'Trước 01/05/2026 không có số thùng/ngày được công bố (tháng 3 Hải quân Mỹ từng từ chối hộ tống). Trang quét tin công khai khoảng 30 phút một lần (Google News, Reuters khi tới được); chỉ tự nhận số thùng khi bài từ nguồn tin cậy nêu rõ Hormuz, hộ tống, và số triệu thùng theo ngày hoặc trung bình 7 ngày. Tin chưa đủ rõ được liệt kê riêng, không đưa vào công thức.'
         ),
     }
 
@@ -1372,8 +1492,14 @@ def _refresh():
         jmic = {'ok': False, 'live': None, 'advisories': list(JMIC_ADVISORY_SEED),
                 'errors': [str(e)[:200]], 'pdftotext': bool(_which_pdftotext())}
     payload = build_payload(portwatch, fred, bwet, eia_api, fetched_at, stale=False)
+    news = None
     try:
-        payload = apply_escort(payload, jmic)
+        if get_escort_news:
+            news = get_escort_news(force=True)
+    except Exception:
+        news = None
+    try:
+        payload = apply_escort(payload, jmic, news)
     except Exception as e:
         # Escort must never take down the Hormuz page.
         payload.setdefault('escort', {
@@ -1386,7 +1512,7 @@ def _refresh():
             payload = apply_escort(payload, {'ok': False, 'live': None,
                                             'advisories': list(JMIC_ADVISORY_SEED),
                                             'errors': [str(e)[:200]],
-                                            'pdftotext': bool(_which_pdftotext())})
+                                            'pdftotext': bool(_which_pdftotext())}, news)
         except Exception:
             pass
     return payload
@@ -1411,12 +1537,32 @@ def _bg_refresh():
         with _lock:
             _refreshing = False
 
+def _overlay_news(payload, force=False):
+    """Re-apply escort using the 30-minute news cache. Never fails the page."""
+    news = None
+    try:
+        if get_escort_news:
+            news = get_escort_news(force=force)
+    except Exception as e:
+        news = {'ok': False, 'accepted': [], 'unconfirmed': [],
+                'errors': [str(e)[:200]], 'scanned_at': None}
+    try:
+        return apply_escort(payload, _jmic_from_payload(payload), news)
+    except Exception:
+        if news and isinstance(payload, dict):
+            payload.setdefault('escort', {})['news'] = _public_news(news)
+        return payload
+
+
 def get_hormuz(force=False):
     """Return the daily Hormuz payload, using memory/disk cache when fresh.
 
     If a seed or last-good snapshot exists, it is returned immediately and a
     background refresh runs when the cache is older than TTL. This keeps the
     unattended Render service responsive on a cold start.
+
+    Escort news is refreshed on a shorter (~30 min) cycle even when the
+    PortWatch payload itself is still fresh.
     """
     global _mem, _refreshing
     now = time.time()
@@ -1438,7 +1584,7 @@ def get_hormuz(force=False):
                 if not _refreshing:
                     _refreshing = True
                     threading.Thread(target=_bg_refresh, daemon=True, name='hormuz-refresh').start()
-        payload = dict(hit[1])
+        payload = _overlay_news(deepcopy(hit[1]), force=False)
         payload['stale'] = age >= TTL_SEC
         payload['cache'] = 'fresh' if age < TTL_SEC else 'serving-last-good'
         return payload
@@ -1456,7 +1602,7 @@ def get_hormuz(force=False):
         return payload
     except Exception as e:
         if hit and now - hit[0] < TTL_SEC + MAX_STALE_SEC:
-            payload = dict(hit[1])
+            payload = _overlay_news(deepcopy(hit[1]), force=False)
             payload['stale'] = True
             payload['cache'] = 'stale-fallback'
             payload['refresh_error'] = str(e)[:240]
