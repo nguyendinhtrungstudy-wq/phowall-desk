@@ -126,7 +126,40 @@ def hydrate_persistent_cache():
             cur = _cache.get(key)
             if cur is None or cur[0] < t:
                 _cache[key] = (t, v); n += 1
+    n += _hydrate_liquidity_seed()
     return n
+
+def _load_liquidity_seed():
+    path = os.path.join(DATA_DIR, 'liquidity_seed.json')
+    try:
+        d = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return None
+    rows = d.get('rows') or []
+    if len(rows) < 8: return None
+    keep = ('source', 'sourceId', 'rows', 'latest', 'chg4w', 'units', 'latestTga', 'latestRrp')
+    out = {k: d[k] for k in keep if k in d}
+    out['seed'] = True
+    return out
+
+def _liquidity_seed_timestamp(d):
+    try:
+        asof = (d or {}).get('asof') or ((d or {}).get('latest') or {}).get('d')
+        return datetime.strptime(asof, '%Y-%m-%d').replace(tzinfo=timezone.utc).timestamp()
+    except Exception:
+        return time.time() - 8 * 86400
+
+def _hydrate_liquidity_seed():
+    """Committed seed so /api/liquidity never starts empty after a deploy or disk wipe."""
+    d = _load_liquidity_seed()
+    if not d: return 0
+    t = _liquidity_seed_timestamp(d)
+    with _lock:
+        cur = _cache.get('liquidity')
+        if cur is None or cur[0] < t:
+            _cache['liquidity'] = (t, d)
+            return 1
+    return 0
 
 def _cache_get(key, load_disk=False):
     with _lock:
@@ -213,18 +246,52 @@ def cached(key, ttl, fn, persist=False, max_stale=None, bg_refresh=False, wait=N
     if job['err']: raise job['err']
     raise LoadingError('Đang tải dữ liệu, vui lòng đợi vài giây…')
 
+def _ua_list(ua):
+    out, seen = [], set()
+    for u in (ua, SEC_UA, BROWSER_UA, 'PhoWallDesk/1.0 (+https://elevategears.com)'):
+        if u and u not in seen:
+            out.append(u); seen.add(u)
+    return out
+
 def http_get(url, ua=BROWSER_UA, headers=None, timeout=25, raw=False):
-    h = {'User-Agent': ua, 'Accept': '*/*', 'Accept-Encoding': 'gzip'}
-    if headers: h.update(headers)
-    req = urllib.request.Request(url, headers=h)
-    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
-        data = r.read()
-        if r.headers.get('Content-Encoding') == 'gzip':
-            data = gzip.decompress(data)
-    return data if raw else data.decode('utf-8', 'replace')
+    """GET with browser-like headers and UA fallbacks.
+
+    Some official sources (FRED, Fed, Nasdaq) 403 or stall Chrome-like UAs from
+    datacenter IPs; a short app UA often works, and vice versa. Rotate on 401/403/429
+    and on timeouts for known picky hosts, without changing the call sites.
+    """
+    host = urllib.parse.urlparse(url).netloc.lower()
+    prefer_short = any(h in host for h in ('stlouisfed.org', 'federalreserve.gov', 'newyorkfed.org', 'treasury.gov'))
+    start_ua = SEC_UA if (prefer_short and ua == BROWSER_UA) else ua
+    last = None
+    for i, u in enumerate(_ua_list(start_ua)[:3]):
+        h = {'User-Agent': u, 'Accept': '*/*', 'Accept-Encoding': 'gzip',
+             'Accept-Language': 'en-US,en;q=0.9'}
+        if headers: h.update(headers)
+        req = urllib.request.Request(url, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
+                data = r.read()
+                if r.headers.get('Content-Encoding') == 'gzip':
+                    data = gzip.decompress(data)
+            return data if raw else data.decode('utf-8', 'replace')
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code in (401, 403, 429) and i < 2:
+                continue
+            raise
+        except Exception as e:
+            last = e
+            if prefer_short and i < 2:
+                continue
+            raise
+    raise last
 
 def jget(url, **kw):
-    return json.loads(http_get(url, headers={'Accept': 'application/json, text/plain, */*'}, **kw))
+    hdrs = {'Accept': 'application/json, text/plain, */*'}
+    if kw.get('headers'):
+        hdrs.update(kw.pop('headers'))
+    return json.loads(http_get(url, headers=hdrs, **kw))
 
 def num(s, default=None):
     if s is None: return default
@@ -367,7 +434,334 @@ def get_news(feed='top', symbol=None, limit=40):
                 seen.add(k); out.append(it)
         out.sort(key=lambda x: -x['ts'])
         return out
-    return cached(key, 60, go)[:limit]
+    return attach_news_vi(cached(key, 60, go)[:limit])
+
+# ---------------------------------------------------------------- news vi (titles + summaries, background, cached)
+# Free, no-key: Google translate_a/single (POST client=gtx) -> MyMemory -> Lingva.
+# /api/news stays fast: original English is returned until a translation is cached.
+import hashlib
+from collections import deque
+
+_TR_DIR = os.path.join(ROOT, 'data')
+_TR_PATH = os.path.join(_TR_DIR, 'news-vi-cache.json')
+_TR_MAX = 12000
+_TR_INTERVAL = 0.35
+_TR_FAIL_TTL = 1800
+_TR_SEP = '\n\u2063\n'
+_VI_RE = re.compile(r'[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]', re.I)
+_TR_SKIP_CAPS = {
+    'THE','AND','FOR','OF','TO','IN','ON','OR','AN','AT','BY','IS','IT','BE','AS','SO','IF','NO','YES',
+    'ALL','NEW','BIG','LOW','UP','OUT','OFF','NOW','MAY','BUT','NOT','ARE','WAS','HAS','HAD','ITS',
+    'THAN','FROM','WITH','THIS','THAT','WILL','AFTER','BEFORE','OVER','UNDER','INTO','JUST','MORE',
+    'MOST','LESS','HIGH','NEAR','NEXT','LAST','FIRST','A','I','WE','HE','SHE','THEY','YOU','OUR',
+}
+_TR_KEEP_RE = re.compile(
+    r'\$[A-Za-z]{1,5}(?:\.[A-Z])?'
+    r'|\$\d[\d,]*(?:\.\d+)?'
+    r'|\b(?:S&P|S\s*&\s*P)\s*500\b'
+    r'|\b(?:Nasdaq|NASDAQ)\s*-?\s*100\b'
+    r'|\b(?:DJIA|Dow\s+Jones)\b'
+    r'|\bRussell\s*2000\b'
+    r'|\b[A-Z]{2,5}(?:\.[A-Z]{1,2})?\b'
+)
+_tr_mem = {}
+_tr_lock = threading.RLock()
+_tr_queue = deque()
+_tr_queued = set()
+_tr_last = 0.0
+_tr_backoff_until = 0.0
+_tr_fails = 0
+_tr_dirty = 0
+_tr_started = False
+_tr_cv = threading.Condition(_tr_lock)
+
+def _tr_norm(s):
+    return re.sub(r'\s+', ' ', (s or '')).strip()
+
+def _tr_hash(s):
+    return hashlib.sha256(_tr_norm(s).encode('utf-8')).hexdigest()[:24]
+
+def _tr_load():
+    try:
+        with open(_TR_PATH, encoding='utf-8') as f:
+            data = json.load(f)
+        items = data.get('items') if isinstance(data, dict) else None
+        if not isinstance(items, dict): return
+        now = time.time()
+        with _tr_lock:
+            for h, rec in items.items():
+                if not isinstance(rec, dict) or not rec.get('src'): continue
+                rec.setdefault('t', now)
+                _tr_mem[h] = rec
+    except Exception:
+        pass
+
+def _tr_save():
+    global _tr_dirty
+    with _tr_lock:
+        items = dict(_tr_mem)
+    if len(items) > _TR_MAX:
+        items = dict(sorted(items.items(), key=lambda kv: kv[1].get('t', 0), reverse=True)[:_TR_MAX])
+        with _tr_lock:
+            _tr_mem.clear(); _tr_mem.update(items)
+    try:
+        os.makedirs(_TR_DIR, exist_ok=True)
+        tmp = _TR_PATH + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump({'v': 1, 'items': items}, f, ensure_ascii=False, separators=(',', ':'))
+        os.replace(tmp, _TR_PATH)
+        with _tr_lock:
+            _tr_dirty = 0
+    except Exception:
+        pass
+
+def _tr_protect(text):
+    held = []
+    def repl(m):
+        s = m.group(0)
+        if s.isalpha() and s.upper() in _TR_SKIP_CAPS: return s
+        held.append(s)
+        return '[[T%d]]' % (len(held) - 1)
+    return _TR_KEEP_RE.sub(repl, text), held
+
+def _tr_unprotect(text, held):
+    out = text or ''
+    for i, s in enumerate(held):
+        out = re.sub(r'\[\[\s*T%s\s*\]\]' % i, s, out)
+    return out
+
+def _tr_trivial(text):
+    s = _tr_norm(text)
+    if not s: return ''
+    if len(s) < 8 or _VI_RE.search(s): return s
+    if re.fullmatch(r'[\W\d_$]+', s): return s
+    return None
+
+class _TrRateLimit(Exception):
+    pass
+
+def _tr_http(url, data=None, timeout=12, headers=None):
+    h = {'User-Agent': BROWSER_UA, 'Accept': '*/*', 'Accept-Encoding': 'gzip'}
+    raw_data = None
+    if data is not None:
+        h['Content-Type'] = 'application/x-www-form-urlencoded'
+        raw_data = data.encode() if isinstance(data, str) else data
+    if headers: h.update(headers)
+    req = urllib.request.Request(url, data=raw_data, headers=h)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
+            body = r.read()
+            if r.headers.get('Content-Encoding') == 'gzip':
+                body = gzip.decompress(body)
+            return r.status, body.decode('utf-8', 'replace')
+    except urllib.error.HTTPError as e:
+        if e.code == 429:
+            raise _TrRateLimit('HTTP 429')
+        raise RuntimeError('HTTP %s' % e.code)
+
+def _tr_parse_gtx(raw):
+    data = json.loads(raw)
+    if not data or not data[0]: raise RuntimeError('bad gtx payload')
+    return ''.join(part[0] for part in data[0] if part and part[0])
+
+def _tr_gtx_raw(payload):
+    body = urllib.parse.urlencode({'client': 'gtx', 'sl': 'auto', 'tl': 'vi', 'dt': 't', 'q': payload})
+    _, raw = _tr_http('https://translate.googleapis.com/translate_a/single', data=body, timeout=14)
+    return _tr_parse_gtx(raw)
+
+def _tr_gtx(texts):
+    protected, holds = [], []
+    for t in texts:
+        p, h = _tr_protect(t)
+        protected.append(p); holds.append(h)
+    joined = _tr_gtx_raw(_TR_SEP.join(protected))
+    parts = joined.split(_TR_SEP)
+    if len(parts) != len(texts):
+        parts = [p.strip() for p in re.split(r'\n\u2063\n|\n{1,2}\u2063\n{1,2}', joined)]
+    if len(parts) != len(texts):
+        raise RuntimeError('gtx batch split %s != %s' % (len(parts), len(texts)))
+    out = []
+    for part, held, src in zip(parts, holds, texts):
+        vi = _tr_unprotect(part.strip(), held)
+        out.append(vi or src)
+    return out
+
+def _tr_mymemory(text):
+    if len(text.encode('utf-8')) > 500:
+        text = text[:400].rsplit(' ', 1)[0] or text[:400]
+    url = 'https://api.mymemory.translated.net/get?' + urllib.parse.urlencode({'q': text, 'langpair': 'en|vi'})
+    _, raw = _tr_http(url, timeout=12)
+    data = json.loads(raw)
+    if int(data.get('responseStatus') or 0) != 200:
+        raise RuntimeError('mymemory %s' % data.get('responseStatus'))
+    vi = ((data.get('responseData') or {}).get('translatedText') or '').strip()
+    if not vi or 'MYMEMORY WARNING' in vi.upper() or vi.upper().startswith('INVALID'):
+        raise RuntimeError('mymemory empty')
+    return vi
+
+def _tr_lingva(text):
+    q = urllib.parse.quote(text[:450], safe='')
+    last = None
+    for base in ('https://lingva.ml/api/v1/auto/vi/', 'https://translate.plausibility.cloud/api/v1/auto/vi/'):
+        try:
+            _, raw = _tr_http(base + q, timeout=10)
+            vi = (json.loads(raw).get('translation') or '').strip()
+            if vi: return vi
+        except Exception as e:
+            last = e
+            continue
+    raise RuntimeError('lingva failed: %s' % last)
+
+def _tr_one(text):
+    p, held = _tr_protect(text)
+    last = None
+    for fn in (_tr_gtx_raw, _tr_mymemory, _tr_lingva):
+        try:
+            vi = _tr_unprotect((fn(p) or '').strip(), held)
+            if vi: return vi
+        except _TrRateLimit:
+            raise
+        except Exception as e:
+            last = e
+            continue
+    raise RuntimeError('all translators failed: %s' % last)
+
+def _tr_store(src, vi):
+    global _tr_dirty
+    rec = {'src': _tr_norm(src), 'vi': vi, 't': time.time()}
+    with _tr_lock:
+        _tr_mem[_tr_hash(src)] = rec
+        _tr_dirty += 1
+        dirty = _tr_dirty
+    if dirty >= 8:
+        _tr_save()
+
+def _tr_mark_fail(src):
+    with _tr_lock:
+        rec = _tr_mem.get(_tr_hash(src)) or {'src': _tr_norm(src)}
+        rec['fail_at'] = time.time()
+        rec['t'] = rec.get('t') or time.time()
+        _tr_mem[_tr_hash(src)] = rec
+
+def _tr_lookup(text):
+    s = _tr_norm(text)
+    triv = _tr_trivial(s)
+    if triv is not None: return triv
+    with _tr_lock:
+        rec = _tr_mem.get(_tr_hash(s))
+        if rec and rec.get('vi'):
+            rec['t'] = time.time()
+            return rec['vi']
+    return None
+
+def _tr_needs(text):
+    s = _tr_norm(text)
+    if _tr_trivial(s) is not None: return False
+    with _tr_lock:
+        rec = _tr_mem.get(_tr_hash(s))
+        if rec and rec.get('vi'): return False
+        if rec and rec.get('fail_at') and time.time() - rec['fail_at'] < _TR_FAIL_TTL:
+            return False
+    return True
+
+def _tr_enqueue(texts):
+    global _tr_started
+    added, start = False, False
+    with _tr_lock:
+        for t in texts:
+            s = _tr_norm(t)
+            if not s or not _tr_needs(s) or s in _tr_queued: continue
+            _tr_queued.add(s)
+            _tr_queue.append(s)
+            added = True
+        if added:
+            if not _tr_started:
+                _tr_started = True
+                start = True
+            _tr_cv.notify()
+    if start:
+        threading.Thread(target=_tr_loop, daemon=True, name='news-vi').start()
+
+def _tr_batch(texts):
+    try:
+        return list(zip(texts, _tr_gtx(texts)))
+    except _TrRateLimit:
+        raise
+    except Exception:
+        out = []
+        for i, t in enumerate(texts):
+            try:
+                out.append((t, _tr_one(t)))
+            except _TrRateLimit:
+                for src, vi in out:
+                    _tr_store(src, vi)
+                _tr_enqueue(texts[i:])
+                raise
+            except Exception:
+                _tr_mark_fail(t)
+        return out
+
+def _tr_loop():
+    global _tr_last, _tr_backoff_until, _tr_fails
+    while True:
+        with _tr_cv:
+            now = time.time()
+            wait_bo = _tr_backoff_until - now
+            batch = []
+            if wait_bo <= 0:
+                while _tr_queue and len(batch) < 12:
+                    t = _tr_queue.popleft()
+                    _tr_queued.discard(t)
+                    if _tr_needs(t):
+                        batch.append(t)
+                        if sum(len(x) for x in batch) >= 1800:
+                            break
+            if not batch:
+                _tr_cv.wait(timeout=min(1.0, wait_bo) if wait_bo > 0 else 0.5)
+                continue
+        gap = _TR_INTERVAL - (time.time() - _tr_last)
+        if gap > 0: time.sleep(gap)
+        try:
+            pairs = _tr_batch(batch)
+            _tr_last = time.time()
+            for src, vi in pairs:
+                if vi: _tr_store(src, vi)
+            if _tr_dirty: _tr_save()
+            _tr_fails = 0
+            _tr_backoff_until = 0.0
+        except _TrRateLimit:
+            _tr_last = time.time()
+            _tr_fails += 1
+            _tr_backoff_until = time.time() + min(180, 8 * (2 ** min(_tr_fails, 4)))
+            _tr_enqueue(batch)
+        except Exception:
+            _tr_last = time.time()
+            for t in batch:
+                _tr_mark_fail(t)
+
+def attach_news_vi(items):
+    """Copy news rows and attach title_vi / summary_vi when cached; enqueue the rest."""
+    out, need = [], []
+    for it in items:
+        row = dict(it)
+        title = _tr_norm(it.get('title') or '')
+        summary = _tr_norm(it.get('summary') or '')
+        if summary and summary == title:
+            summary = ''
+            row['summary'] = ''
+        tv = _tr_lookup(title) if title else ''
+        sv = _tr_lookup(summary) if summary else ''
+        if title and tv is None: need.append(title)
+        if summary and sv is None: need.append(summary)
+        row['title_vi'] = tv
+        row['summary_vi'] = sv
+        row['translated'] = bool(title and tv)
+        out.append(row)
+    if need:
+        _tr_enqueue(need)
+    return out
+
+_tr_load()
 
 OG_HOSTS = ('cnbc.com', 'marketwatch.com', 'seekingalpha.com', 'barrons.com', 'wsj.com')
 def og_image(url):
@@ -382,7 +776,11 @@ def og_image(url):
 
 # ---------------------------------------------------------------- Nasdaq public api
 def nasdaq(path):
-    return jget('https://api.nasdaq.com' + path)
+    return jget('https://api.nasdaq.com' + path, headers={
+        'Accept': 'application/json, text/plain, */*',
+        'Origin': 'https://www.nasdaq.com',
+        'Referer': 'https://www.nasdaq.com/',
+    })
 
 def asset_class(sym):
     # etf list used by the tools; everything else = stocks
@@ -1438,14 +1836,38 @@ def internals_history():
 H41_ZIP = 'https://www.federalreserve.gov/releases/h41/data/FRB_h41_xml.zip'
 FLOW_DEFAULT = 'SPY,QQQ,IWM,NVDA,TSLA,AAPL,AMD,MSFT,META,AMZN,GOOGL,PLTR,MU,AVGO'
 
-def fred_series(sid, start, timeout=6):
-    txt = http_get(f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start}', timeout=timeout)
+def _fred_parse_csv(txt, sid):
     out = []
-    for ln in txt.strip().split('\n')[1:]:
+    for ln in (txt or '').strip().split('\n')[1:]:
         p = ln.split(',')
-        if len(p) == 2 and num(p[1]) is not None: out.append((p[0], num(p[1])))
+        if len(p) >= 2 and num(p[1]) is not None: out.append((p[0].strip(), num(p[1])))
     if not out: raise RuntimeError('empty FRED series ' + sid)
     return out
+
+def fred_series(sid, start, timeout=8):
+    """WALCL / WTREGEN / RRPONTTLD from FRED. Try the public CSV graph export, then the data file."""
+    urls = [
+        f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}&cosd={start}',
+        f'https://fred.stlouisfed.org/graph/fredgraph.csv?id={sid}',
+        f'https://fred.stlouisfed.org/data/{sid}.txt',
+    ]
+    last = None
+    for url in urls:
+        try:
+            txt = http_get(url, ua=SEC_UA, timeout=timeout)
+            if url.endswith('.txt'):
+                # FRED data file: skip header until a date line
+                lines = []
+                for ln in txt.splitlines():
+                    if re.match(r'^\d{4}-\d{2}-\d{2}\s', ln):
+                        parts = ln.split()
+                        if len(parts) >= 2: lines.append(parts[0] + ',' + parts[1])
+                txt = 'DATE,VAL\n' + '\n'.join(lines)
+            return _fred_parse_csv(txt, sid)
+        except Exception as e:
+            last = e
+            continue
+    raise last or RuntimeError('FRED unavailable ' + sid)
 
 def h41_week(release, timeout=8):  # release: datetime of the Thursday release
     url = f'https://www.federalreserve.gov/releases/h41/{release:%Y%m%d}/'
@@ -1514,29 +1936,63 @@ def h41_pages(weeks=36):
 
 def _treasury_tga(start):
     tga = []; page = 1
+    urls = []
     while page <= 6:
-        u = ('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?'
-             f'filter=record_date:gte:{start}&sort=-record_date&page%5Bsize%5D=400&page%5Bnumber%5D={page}')
-        d = jget(u, timeout=12); rows = d.get('data') or []
+        urls.append(('https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/dts/operating_cash_balance?'
+                     f'filter=record_date:gte:{start}&sort=-record_date&page%5Bsize%5D=400&page%5Bnumber%5D={page}'))
+        page += 1
+    page = 1
+    last = None
+    for u in urls:
+        try:
+            d = jget(u, timeout=12); rows = d.get('data') or []
+        except Exception as e:
+            last = e
+            # one retry via the same API with an explicit format
+            try:
+                d = jget(u + '&format=json', timeout=12); rows = d.get('data') or []
+            except Exception as e2:
+                last = e2
+                break
         for r in rows:
             if 'Treasury General Account (TGA) Closing Balance' in r['account_type'] or r['account_type'].startswith('Federal Reserve Account'):
                 v = num(r.get('open_today_bal')) if num(r.get('open_today_bal')) is not None else num(r.get('close_today_bal'))
                 if v is not None and 'TGA' in r['account_type']: tga.append((r['record_date'], v / 1000.0))
         if len(rows) < 400: break
         page += 1
-    if not tga: raise RuntimeError('Treasury DTS: no TGA rows')
+    if not tga: raise RuntimeError('Treasury DTS: no TGA rows' + (('; ' + str(last)[:120]) if last else ''))
     return sorted(tga)
 
 def _nyfed_rrp(start):
     today = datetime.now()
-    d = jget(f'https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json?startDate={start}&endDate={today:%Y-%m-%d}', timeout=12)
-    byday = {}
-    for op in (d.get('repo') or {}).get('operations', []):
-        if op.get('operationType') == 'Reverse Repo' and op.get('totalAmtAccepted') is not None:
-            byday[op['operationDate']] = byday.get(op['operationDate'], 0) + op['totalAmtAccepted'] / 1e9
-    return sorted(byday.items())
+    urls = [
+        f'https://markets.newyorkfed.org/api/rp/reverserepo/propositions/search.json?startDate={start}&endDate={today:%Y-%m-%d}',
+        f'https://markets.newyorkfed.org/api/rp/all/search.json?startDate={start}&endDate={today:%Y-%m-%d}',
+    ]
+    last = None
+    for url in urls:
+        try:
+            d = jget(url, timeout=12)
+        except Exception as e:
+            last = e
+            continue
+        byday = {}
+        ops = ((d.get('repo') or {}).get('operations')) or d.get('operations') or []
+        for op in ops:
+            typ = (op.get('operationType') or op.get('type') or '')
+            amt = op.get('totalAmtAccepted')
+            if amt is None: continue
+            if typ and 'Reverse Repo' not in typ and typ != 'RRP': continue
+            day = op.get('operationDate') or op.get('date')
+            if day:
+                byday[day] = byday.get(day, 0) + float(amt) / 1e9
+        if byday:
+            return sorted(byday.items())
+        last = RuntimeError('NY Fed RRP: no operations in ' + url)
+    raise last or RuntimeError('NY Fed RRP unavailable')
 
 def liquidity_official(weeks=60):
+    """Fetch WALCL / TGA / RRP independently so one 403 cannot void the others."""
     from concurrent.futures import ThreadPoolExecutor
     today = datetime.now()
     start = (today - timedelta(days=weeks * 7 + 10)).strftime('%Y-%m-%d')
@@ -1554,9 +2010,7 @@ def liquidity_official(weeks=60):
         except Exception as e: errs.append('TGA: ' + str(e)[:160])
         try: rrp = fr.result()
         except Exception as e: errs.append('RRP: ' + str(e)[:160])
-    if not walcl or not tga:
-        raise RuntimeError('official liquidity incomplete: ' + ('; '.join(errs) or 'missing WALCL/TGA'))
-    return walcl, tga, rrp or []
+    return walcl or [], tga or [], rrp or [], errs
 
 def _asof(series, date):
     best = None
@@ -1565,62 +2019,180 @@ def _asof(series, date):
         else: break
     return best
 
+def _scale_fred(sid, series):
+    out = []
+    for d, v in series:
+        if sid in ('WALCL', 'WTREGEN') and v > 20000:
+            v = v / 1000.0
+        out.append((d, v))
+    return out
+
+def _spy_closes(days=420):
+    """SPY daily closes for the overlay. Never raise — missing SPY still yields the gauge."""
+    cut = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
+    # 1) Nasdaq historical
+    try:
+        h = get_history('SPY', days)
+        if h: return h
+    except Exception:
+        pass
+    # 2) CNBC daily chart (1Y / 5Y)
+    for rng in ('5Y', '1Y'):
+        try:
+            d = jget('https://ts-api.cnbc.com/harmony/app/charts/%s.json?symbol=SPY' % rng, timeout=12)
+            rows = ((d.get('barData') or {}).get('priceBars')) or []
+            out = []
+            for r in rows:
+                try:
+                    t = int(r['tradeTimeinMills']) // 1000
+                    day = datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%d')
+                    c = float(r['close'])
+                except (KeyError, ValueError, TypeError):
+                    continue
+                if day >= cut:
+                    out.append({'d': day, 'c': c})
+            out.sort(key=lambda x: x['d'])
+            if len(out) >= 8: return out
+        except Exception:
+            continue
+    # 3) Yahoo chart
+    try:
+        d = json.loads(http_get(
+            'https://query1.finance.yahoo.com/v8/finance/chart/SPY?range=2y&interval=1d&events=div%7Csplit',
+            ua='Mozilla/5.0', timeout=12))
+        result = ((d.get('chart') or {}).get('result') or [None])[0] or {}
+        ts = result.get('timestamp') or []
+        closes = (((result.get('indicators') or {}).get('quote') or [{}])[0] or {}).get('close') or []
+        out = []
+        for t, c in zip(ts, closes):
+            if c is None: continue
+            day = datetime.fromtimestamp(int(t), timezone.utc).strftime('%Y-%m-%d')
+            if day >= cut:
+                out.append({'d': day, 'c': float(c)})
+        if len(out) >= 8: return out
+    except Exception:
+        pass
+    return []
+
 def liquidity():
     today = datetime.now(); start = (today - timedelta(days=400)).strftime('%Y-%m-%d')
-    from concurrent.futures import ThreadPoolExecutor
-    def try_fred():
-        walcl = [(d, v / 1000.0) for d, v in fred_series('WALCL', start)]
-        tga_raw = fred_series('WTREGEN', start); tga = [(d, v / 1000.0 if v > 20000 else v) for d, v in tga_raw]
-        rrp = fred_series('RRPONTTLD', start)
-        return 'fred', 'FRED (WALCL, WTREGEN, RRPONTTLD)', walcl, tga, rrp
-    def try_official():
-        walcl, tga, rrp = liquidity_official()
-        source = 'Fed H.4.1 (Total assets = WALCL) + US Treasury Daily Treasury Statement (TGA) + NY Fed reverse-repo operations (FRED không truy cập được từ máy này)'
-        return 'official', source, walcl, tga, rrp
-    sid = source = walcl = tga = rrp = None
-    fred_err = off_err = official_res = None
-    from concurrent.futures import as_completed
-    with ThreadPoolExecutor(2) as ex:
-        ff, fo = ex.submit(try_fred), ex.submit(try_official)
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    walcl = tga = rrp = None
+    labels, errs = {}, []
+
+    def take(name, series, label):
+        nonlocal walcl, tga, rrp
+        if not series: return
+        if name == 'walcl' and not walcl:
+            walcl, labels['walcl'] = series, label
+        elif name == 'tga' and not tga:
+            tga, labels['tga'] = series, label
+        elif name == 'rrp' and not rrp:
+            rrp, labels['rrp'] = series, label
+
+    def fred_one(name, sid):
+        return name, 'FRED', _scale_fred(sid, fred_series(sid, start))
+
+    def official_one():
+        return liquidity_official()
+
+    with ThreadPoolExecutor(4) as ex:
+        futs = [
+            ex.submit(fred_one, 'walcl', 'WALCL'),
+            ex.submit(fred_one, 'tga', 'WTREGEN'),
+            ex.submit(fred_one, 'rrp', 'RRPONTTLD'),
+            ex.submit(official_one),
+        ]
+        official = None
         try:
-            for fut in as_completed([ff, fo], timeout=25):
+            for fut in as_completed(futs, timeout=25):
                 try:
                     res = fut.result()
                 except Exception as e:
-                    if fut is ff: fred_err = e
-                    else: off_err = e
+                    errs.append(str(e)[:160])
                     continue
-                if fut is ff:
-                    sid, source, walcl, tga, rrp = res
-                    break
-                official_res = res
-                if ff.done():
-                    try:
-                        sid, source, walcl, tga, rrp = ff.result(); break
-                    except Exception as e:
-                        fred_err = e
-                sid, source, walcl, tga, rrp = official_res
-                break
+                if isinstance(res, tuple) and len(res) == 3 and res[0] in ('walcl', 'tga', 'rrp'):
+                    take(res[0], res[2], res[1])
+                else:
+                    official = res
+                    w, t, r, oerr = res
+                    errs.extend(oerr or [])
+                    take('walcl', w, 'Fed H.4.1')
+                    take('tga', t, 'US Treasury DTS')
+                    take('rrp', r, 'NY Fed RRP')
         except TimeoutError:
-            pass
-        if walcl is None and official_res:
-            sid, source, walcl, tga, rrp = official_res
-        if walcl is None:
-            raise RuntimeError('liquidity sources failed: FRED: %s; official: %s' % (fred_err, off_err))
-    spx = get_history('SPY', 420)
+            errs.append('timeout waiting for liquidity sources')
+
+    used_seed = False
+    seed = _load_liquidity_seed()
+    if (not walcl or not tga) and seed:
+        if not walcl:
+            take('walcl', [(x['d'], x['walcl']) for x in seed['rows'] if x.get('walcl') is not None], 'seed')
+        if not tga:
+            # prefer the seed's daily TGA series baked into weekly rows, plus latestTga
+            series = [(x['d'], x['tga']) for x in seed['rows'] if x.get('tga') is not None]
+            if seed.get('latestTga'):
+                series.append(tuple(seed['latestTga']))
+            take('tga', sorted(set(series)), 'seed')
+        if not rrp:
+            series = [(x['d'], x['rrp']) for x in seed['rows'] if x.get('rrp') is not None]
+            if seed.get('latestRrp'):
+                series.append(tuple(seed['latestRrp']))
+            take('rrp', sorted(set(series)), 'seed')
+        used_seed = 'seed' in labels.values()
+
+    if not walcl or not tga:
+        raise RuntimeError(
+            'Không lấy được số liệu thanh khoản (WALCL/TGA). '
+            'Nguồn Fed/Treasury/FRED đang từ chối hoặc hết thời gian chờ. '
+            + ('; '.join(errs)[:240] if errs else '')
+        )
+
+    spx = _spy_closes()
+    if not spx and seed and seed.get('rows'):
+        spx = [{'d': x['d'], 'c': x['spy']} for x in seed['rows'] if x.get('spy') is not None]
     rows = []
     for d, w in walcl:
-        t = _asof(tga, d); r = _asof(rrp, d) or 0.0
+        if d < start: continue
+        t = _asof(tga, d); r = _asof(rrp or [], d) or 0.0
         if t is None: continue
         px = None
         for h in spx:
             if h['d'] <= d: px = h['c']
             else: break
         rows.append({'d': d, 'walcl': w, 'tga': t, 'rrp': r, 'net': w - t - r, 'spy': px})
-    if len(rows) < 8: raise RuntimeError('not enough overlapping liquidity data')
+    if len(rows) < 8:
+        if seed and len(seed.get('rows') or []) >= 8:
+            out = dict(seed)
+            out['seed'] = True
+            out['source'] = (out.get('source') or 'Số liệu đã lưu') + ' (nguồn gốc đang lỗi, dùng bản lưu trong mã nguồn)'
+            return out
+        raise RuntimeError('Không đủ dữ liệu thanh khoản trùng ngày để vẽ biểu đồ')
     last = rows[-1]; prev4 = rows[-5] if len(rows) >= 5 else rows[0]
-    return {'source': source, 'sourceId': sid, 'rows': rows, 'latest': last, 'chg4w': last['net'] - prev4['net'], 'units': 'USD billions',
-            'latestTga': tga[-1], 'latestRrp': rrp[-1] if rrp else None}
+    # Prefer a live official/FRED mix in the source line; mention seed only when used.
+    parts = []
+    if labels.get('walcl') == 'FRED' and labels.get('tga') == 'FRED' and labels.get('rrp') == 'FRED':
+        source, sid = 'FRED (WALCL, WTREGEN, RRPONTTLD)', 'fred'
+    else:
+        pretty = {
+            'FRED': 'FRED',
+            'Fed H.4.1': 'Fed H.4.1 (WALCL)',
+            'US Treasury DTS': 'US Treasury Daily Treasury Statement (TGA)',
+            'NY Fed RRP': 'NY Fed reverse-repo (RRP)',
+            'seed': 'bản lưu trong mã nguồn',
+        }
+        for k in ('walcl', 'tga', 'rrp'):
+            if k in labels:
+                parts.append(pretty.get(labels[k], labels[k]))
+        source = ' + '.join(dict.fromkeys(parts)) or 'Fed / Treasury / NY Fed'
+        sid = 'seed' if used_seed and not any(labels.get(k) not in (None, 'seed') for k in ('walcl', 'tga')) else 'official'
+        if used_seed and sid != 'seed':
+            source += ' (một phần lấy từ bản lưu)'
+    latest_tga = tga[-1] if tga else (seed.get('latestTga') if seed else None)
+    latest_rrp = rrp[-1] if rrp else (seed.get('latestRrp') if seed else None)
+    return {'source': source, 'sourceId': sid, 'rows': rows, 'latest': last, 'chg4w': last['net'] - prev4['net'],
+            'units': 'USD billions', 'latestTga': latest_tga, 'latestRrp': latest_rrp,
+            'seed': used_seed, 'warnings': errs[:8]}
 
 # ---------------------------------------------------------------- Earnings analysis (own build: SEC XBRL + Nasdaq + 8-K)
 def sec_facts(cik):

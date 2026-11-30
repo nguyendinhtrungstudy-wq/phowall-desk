@@ -1,4 +1,5 @@
-data/
+data/*
+!data/liquidity_seed.json
 __pycache__/
 *.pyc
 screenshots/

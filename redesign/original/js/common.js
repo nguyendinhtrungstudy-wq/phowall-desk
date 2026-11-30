@@ -21,16 +21,19 @@
   PW.errText = (e, fallback) => {
     const fb = fallback || 'Không tải được dữ liệu. Thử tải lại trang.';
     if (e == null || e === '') return fb;
-    if (typeof e === 'string') {
-      const t = e.trim();
-      return (!t || t === 'undefined' || t === 'null') ? fb : t;
+    const raw = typeof e === 'string' ? e : (e.message || e.error || e.statusText || '');
+    const t = String(raw).trim();
+    if (!t || t === 'undefined' || t === 'null') return fb;
+    if (/HTTP\s*Error\s*\d+|status code\s*\d+|\bHTTP\s*[45]\d\d\b|\bForbidden\b|\b403\b/i.test(t)) {
+      return fallback || 'Nguồn dữ liệu đang từ chối truy cập. Thử lại sau, hoặc xem số liệu đã lưu nếu trang còn hiển thị.';
     }
-    return PW.errText(e.message || e.error || e.statusText || '', fallback);
+    if (typeof e === 'string') return t;
+    return t;
   };
   PW.paintBadges = (base) => PW.$$('[data-badge="' + base + '"]').forEach((el) => {
     const m = PW.meta[base]; if (!m) return;
     if (m.loading && !m.error) { el.className = 'pw-badge dl'; el.innerHTML = '<i class="dot"></i>Đang tải dữ liệu…'; return; }
-    if (m.error) { el.className = 'pw-badge err'; el.innerHTML = '<i class="dot"></i>Lỗi nguồn: ' + PW.esc(PW.errText(m.error)) + ' — không hiển thị dữ liệu cũ/giả'; return; }
+    if (m.error) { el.className = 'pw-badge err'; el.innerHTML = '<i class="dot"></i>' + PW.esc(PW.errText(m.error, 'Không tải được dữ liệu')); return; }
     const pair = FRESH[m.fresh];
     const lab = (pair && pair[0]) || (m.fresh && m.fresh !== 'undefined' ? m.fresh : 'Nguồn');
     const k = (pair && pair[1]) || 'eod';
