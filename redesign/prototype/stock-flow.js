@@ -12,6 +12,55 @@ const symbolList = value => [...new Set(value.toUpperCase().split(/[\s,]+/).filt
 const close = () => {conn?.close();conn=null;};
 const display = n => (money?compact:plain).format(n)+(money?' USD':'');
 const delta = n => (n>0?'+':'')+display(n);
+let fallback=null, fallbackMode=false;
+function volNum(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  const s=String(v||'').trim().toUpperCase().replace(/,/g,'');
+  const m=s.match(/^([0-9]*\.?[0-9]+)([KMBT])?$/);
+  if (!m) return 0;
+  return Number(m[1])*({K:1e3,M:1e6,B:1e9,T:1e12}[m[2]]||1);
+}
+function readStored() {
+  try {
+    const raw=localStorage.getItem('pw.stock-flow.last');
+    const j=raw?JSON.parse(raw):null;
+    if (j && Array.isArray(j.rows) && j.rows.length) return j;
+  } catch {}
+  return null;
+}
+function writeStored(payload) {
+  try { localStorage.setItem('pw.stock-flow.last', JSON.stringify(payload)); } catch {}
+}
+async function loadSessionFallback() {
+  const stored=readStored();
+  if (stored) fallback=stored;
+  try {
+    const res=await fetch('/api/quotes?symbols='+encodeURIComponent(symbols.join(',')));
+    if (!res.ok) throw new Error('quotes '+res.status);
+    const q=await res.json();
+    const rows=[];
+    let asOf='';
+    for (const s of symbols) {
+      const it=q[s]||q[s.toUpperCase()];
+      if (!it) continue;
+      const ch=Number(it.change);
+      const last=Number(it.last);
+      const vol=volNum(it.volume);
+      if (!Number.isFinite(ch) || !Number.isFinite(last)) continue;
+      const net=ch*vol;
+      const t=Date.parse(String(it.time||'').replace(/-/g,'/')) || Date.now();
+      asOf=it.time||asOf;
+      rows.push({symbol:s, net, buy:net>0?net:0, sell:net<0?-net:0, neutral:0, count:Math.max(1,Math.round(vol||1)), series:[{at:t-3600000,value:0},{at:t,value:net}], asOf:it.time});
+    }
+    if (rows.length) {
+      fallback={asOf, rows, source:'quotes', saved:Date.now()};
+      writeStored(fallback);
+    }
+  } catch (e) {
+    if (!fallback) fallback=stored;
+  }
+}
+
 
 function update(tick) {
   const now=Date.now();
@@ -94,14 +143,27 @@ function render() {
   const win=byId('flow-window').value;
   const from=win==='session'?0:Math.floor(now/minute)*minute-(Number(win)-1)*minute;
   const open=session!==false && inRegularHours(now);
-  const rows=book.snapshot(open?from:0).sort((a,b)=>b.net-a.net || a.symbol.localeCompare(b.symbol));
+  let rows=book.snapshot(open?from:0).sort((a,b)=>b.net-a.net || a.symbol.localeCompare(b.symbol));
+  fallbackMode=false;
+  if ((!last || !rows.length) && fallback && fallback.rows && fallback.rows.length && (!open || !connected || !last)) {
+    rows=fallback.rows.slice().sort((a,b)=>b.net-a.net || a.symbol.localeCompare(b.symbol));
+    fallbackMode=true;
+  }
   const max=Math.max(1,...rows.map(r=>Math.abs(r.net)));
   if(!rows.some(r=>r.symbol===selected))selected=rows[0]?.symbol || '';
   const state=byId('flow-state');
-  const message = !open?'Ngoài phiên chính tại Mỹ.':!connected?'Đang chờ kết nối nguồn.':!last?'Đã kết nối. Đang chờ giao dịch mới.':now-last>120000?'Đang chờ nhịp giao dịch mới.':'Đang nhận dữ liệu phiên chính.';
-  const detail=message+(last?' · lần cuối '+localTime(last):'')+(error?' '+error:'');
+  const dateLabel=fallback&&fallback.asOf?fallback.asOf:'phiên gần nhất';
+  const message = fallbackMode?'Ngoài phiên chính tại Mỹ. Đang hiện ước tính phiên '+dateLabel+' theo biến động giá × khối lượng (CNBC). Bảng giao dịch từng lệnh chạy khi phiên mở.'
+    :!open?'Ngoài phiên chính tại Mỹ. Đang tải dữ liệu phiên gần nhất…'
+    :!connected?'Đang chờ kết nối nguồn.'
+    :!last?'Đã kết nối. Đang chờ giao dịch mới.'
+    :now-last>120000?'Đang chờ nhịp giao dịch mới.'
+    :'Đang nhận dữ liệu phiên chính.';
+  const detail=message+(last && !fallbackMode?' · lần cuối '+localTime(last):'')+(error && !fallbackMode?' '+error:'');
   if(state.textContent!==detail)state.textContent=detail;
-  byId('flow-scope').textContent=(money?'Alpaca '+venue.toUpperCase()+' · giá trị USD ước tính theo chiều.':'Finnhub IEX · chênh lệch số nhịp giá tăng/giảm nhận được.')+' Bắt đầu '+localTime(started)+'.';
+  byId('flow-scope').textContent=fallbackMode
+    ?('Ước tính phiên '+dateLabel+' · (giá đóng − giá đóng trước) × khối lượng phiên. Không phải luồng lệnh từng giao dịch.')
+    :(money?'Alpaca '+venue.toUpperCase()+' · giá trị USD ước tính theo chiều.':'Finnhub IEX · chênh lệch số nhịp giá tăng/giảm nhận được.')+' Bắt đầu '+localTime(started)+'.';
   const list=byId('flow-rank');
   const key=JSON.stringify([rows.map(r=>[r.symbol,r.net,r.count,r.buy,r.sell]),selected,open,connected]);
   if(list.dataset.key!==key) {
@@ -109,14 +171,14 @@ function render() {
     const focused = list.contains(document.activeElement) && document.activeElement.dataset.stock;
     list.innerHTML=rows.length ? rows.map(r=>
       '<button type="button" class="flow-row" data-stock="'+r.symbol+'" aria-pressed="'+(r.symbol===selected)+'"><strong>'+r.symbol+'</strong><span class="flow-track"><i class="flow-bar'+(r.net<0?' sell':'')+'" style="--flow:'+Math.abs(r.net)/max*50+'%"></i></span><strong>'+delta(r.net)+'</strong></button>').join('') :
-      '<p>'+(open?'Chưa có số liệu trong cửa sổ đã chọn.':'Bảng xếp hạng bắt đầu nhận dữ liệu trong phiên chính tiếp theo.')+'</p>';
+      '<p>'+(open?'Chưa có số liệu trong cửa sổ đã chọn.':'Chưa có dữ liệu phiên gần nhất. Bấm Theo dõi để thử lại, hoặc đợi phiên chính mở.')+'</p>';
     if (focused) Array.from(list.querySelectorAll('[data-stock]')).find(button=>button.dataset.stock===focused)?.focus({preventScroll:true});
   }
   const row=rows.find(r=>r.symbol===selected);
   byId('flow-detail').hidden=!row;
   if(row) {
     byId('flow-detail-title').textContent=row.symbol+' · '+delta(row.net);
-    byId('flow-detail-summary').textContent='Mua '+display(row.buy)+' · Bán '+display(row.sell)+' · Chưa phân loại '+display(row.neutral)+' · '+plain.format(row.count)+(money?' giao dịch.':' nhịp giá.');
+    byId('flow-detail-summary').textContent=fallbackMode?('Biến động giá × khối lượng: '+delta(row.net)+' · khối lượng '+plain.format(row.count)+'.'):('Mua '+display(row.buy)+' · Bán '+display(row.sell)+' · Chưa phân loại '+display(row.neutral)+' · '+plain.format(row.count)+(money?' giao dịch.':' nhịp giá.'));
     byId('flow-detail-link').innerHTML='<a href="/stock.html?symbol='+encodeURIComponent(row.symbol)+'">Mở trang '+row.symbol+' ↗</a>';
     trend(row);
   }
@@ -136,6 +198,7 @@ function start(event) {
   error='';
   if(event)history.replaceState(null,'','?symbols='+encodeURIComponent(symbols.join(',')));
   connect(preferred);
+  loadSessionFallback().then(render);
   render();
 }
 byId('flow-symbols').oninput=event=>event.target.setCustomValidity('');

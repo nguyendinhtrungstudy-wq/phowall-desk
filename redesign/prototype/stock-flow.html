@@ -4,19 +4,19 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Dòng tiền cổ phiếu Mỹ · Phố Wall Desk</title>
 <link rel="icon" href="/img/favicon.svg">
-<link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/research.css"><link rel="stylesheet" href="/stock-flow.css">
-<script src="/desk-shell.js"></script><script type="module" src="/stock-flow.js"></script>
+<link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/research.css"><link rel="stylesheet" href="/stock-flow.css"><link rel="stylesheet" href="/css/autocomplete.css">
+<script src="/desk-shell.js"></script><script src="/js/autocomplete.js"></script><script type="module" src="/stock-flow.js"></script>
 </head>
 <body class="desk-interior">
 <main id="main-content" class="research-layout">
   <header class="research-heading"><div><a href="/heatmap.html" class="quiet-link">Bản đồ nhiệt</a><h1>Dòng tiền cổ phiếu Mỹ</h1><p>Xếp hạng lực mua và bán ước tính theo các mã đang theo dõi.</p></div><a href="/data-sources.html" class="quiet-link">Kiểm tra nguồn dữ liệu</a></header>
   <section class="research-card">
     <form id="flow-config" class="research-controls">
-      <label>Mã theo dõi<input id="flow-symbols" value="NVDA, AAPL, MSFT, AMZN, GOOGL, META, TSLA, AMD, AVGO, SPY"></label>
+      <label>Mã theo dõi<input id="flow-symbols" value="NVDA, AAPL, MSFT, AMZN, GOOGL, META, TSLA, AMD, AVGO, SPY" autocomplete="off" spellcheck="false" placeholder="Gõ NV để thấy NVDA"></label>
       <label>Cửa sổ thời gian<select id="flow-window"><option value="5">5 phút</option><option value="15" selected>15 phút</option><option value="60">60 phút</option><option value="session">Từ lúc mở luồng</option></select></label>
       <button class="desk-btn" type="submit">Theo dõi</button>
     </form>
-    <p class="research-status" id="flow-state" role="status">Đang kiểm tra nguồn giao dịch…</p>
+    <p class="research-status" id="flow-state" role="status">Đang tải bảng dòng tiền…</p>
     <p class="research-details" id="flow-scope"></p>
     <div class="flow-legend"><span><i></i>Ưu thế bán</span><span>Mức cân bằng 0</span><span><i></i>Ưu thế mua</span></div>
     <div id="flow-rank"></div>

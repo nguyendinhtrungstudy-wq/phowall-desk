@@ -224,6 +224,8 @@
     { sel: '#r-bench' },
     { sel: '#r-syms', multi: true },
     { sel: '#f-syms', multi: true },
+    { sel: '#flow-symbols', multi: true },
+    { sel: '#contract-input' },
     { sel: '#sc-form input[data-k="q"]' },
     { sel: 'input.pw-ac' },
     { sel: 'input[data-ac]' },
