@@ -1,0 +1,18 @@
+#hormuz-daily{scroll-margin-top:80px}
+.hz-formula{font:650 .95rem/1.55 var(--desk-sans);background:var(--desk-subtle);border:1px solid var(--desk-line);border-radius:10px;padding:12px 14px;margin:8px 0 14px;overflow:auto}
+.hz-unavail{border:1px dashed var(--desk-line);border-radius:10px;padding:11px 13px;margin:0 0 10px}
+.hz-unavail strong{display:block;margin-bottom:4px}
+.hz-badge{display:inline-block;font:650 .72rem var(--desk-sans);letter-spacing:.04em;text-transform:uppercase;border:1px solid var(--desk-line);border-radius:99px;padding:2px 8px;color:var(--desk-muted);margin-right:6px}
+.hz-badge.model{color:var(--desk-accent);border-color:var(--desk-accent)}
+.hz-legend{display:flex;flex-wrap:wrap;gap:10px 16px;margin:0 0 8px;font-size:.85rem;color:var(--desk-muted)}
+.hz-key::before{content:"";display:inline-block;width:12px;height:3px;margin:0 5px 3px 0;background:var(--desk-accent)}
+.hz-key.blue::before{background:var(--research-blue)}
+.hz-key.muted::before{background:var(--desk-muted)}
+.hz-key.amber::before{background:#c9842a}
+.hz-two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.hz-compare{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:baseline;margin:4px 0 12px}
+.hz-compare b{font-size:1.35rem;font-variant-numeric:tabular-nums}
+@media(max-width:760px){
+  .hz-two{grid-template-columns:1fr}
+  #hormuz-daily canvas,.hz-two canvas{height:210px}
+}
