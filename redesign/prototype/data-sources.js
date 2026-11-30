@@ -47,7 +47,7 @@ async function check() {
       }));
     }),
     request('data-flow','/api/research/stock-flow/status',(status,_h,el)=>{el.textContent=status.configured?'Alpaca '+status.venue.toUpperCase()+' đã cấu hình cho giao dịch.':'Dòng tiền USD đang chờ luồng Alpaca có khối lượng. Hiện dùng số nhịp IEX.';}),
-    request('data-options','/api/research/options/status',(status,_h,el)=>{el.textContent=status.configured?'Luồng OPRA (Massive, tùy chọn trả phí) đã cấu hình, xác minh khi mở băng giao dịch.':'Options Flow chính dùng bộ quét chuỗi Nasdaq/Yahoo (trễ ~15 phút). Băng giao dịch từng lệnh OPRA là tính năng trả phí tùy chọn, chưa bật.';}),
+    request('data-options','/api/flow',(_data,h,el)=>{el.textContent='Options Flow · bộ quét chuỗi Nasdaq/Yahoo (trễ ~15 phút) · '+date(h.get('X-PW-Data-Time')||h.get('X-PW-Fetched'))+' '+makeStatus(h);}),
     request('data-screener','/api/screener/all',(_data,h,el)=>{el.textContent='Bộ lọc · '+date(h.get('X-PW-Data-Time'))+' '+makeStatus(h);}),
     request('data-internals','/api/internals',(_data,h,el)=>{el.textContent='Độ rộng · '+date(h.get('X-PW-Data-Time'))+' '+makeStatus(h);}),
     request('data-oil','/api/research/oil',(data,_h,el)=>{el.textContent='Giá dầu gần nhất · '+date(data.rows.at(-1)?.date);}),
