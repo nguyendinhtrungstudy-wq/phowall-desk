@@ -1,0 +1,21 @@
+/* Instant ticker autocomplete (header, forms, chart cells) */
+.pw-ac-wrap{position:relative;display:inline-block;min-width:0}
+.pw-ac-wrap.pw-ac-block{display:block;width:100%}
+.pw-ac-wrap>.pw-in,.pw-ac-wrap>input{width:100%;box-sizing:border-box}
+.pw-ac-list{position:absolute;left:0;right:0;top:calc(100% + 2px);min-width:min(320px,92vw);max-height:320px;overflow:auto;z-index:10040;
+  background:var(--card-bg);border:1px solid var(--border-color);border-radius:8px;box-shadow:0 16px 40px #00000033;padding:4px 0}
+.pw-ac-list[hidden]{display:none!important}
+.pw-ac-item{display:grid;grid-template-columns:72px 1fr auto;gap:8px;align-items:center;padding:8px 12px;cursor:pointer;font-size:13.5px;line-height:1.3}
+.pw-ac-item:hover,.pw-ac-item.is-on,#pw-search-res a.is-on{background:var(--hover-bg)}
+.pw-ac-item b,.pw-ac-item .pw-ac-sym{font-variant-numeric:tabular-nums;font-weight:700}
+.pw-ac-item .pw-ac-name,#pw-search-res span{color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.pw-ac-item .pw-ac-ex,#pw-search-res em{color:var(--text-tertiary);font-style:normal;font-size:11.5px;letter-spacing:.04em;text-transform:uppercase}
+.pw-ac-empty{padding:10px 12px;color:var(--text-tertiary);font-size:13px}
+#pw-search-res a.is-on{background:var(--hover-bg)}
+
+/* Keep header search / theme toggle clickable after the extra nav item */
+@media (width>768px){
+  .nav-actions,.nav-search{flex-shrink:0;position:relative;z-index:5}
+  .navbar-inner{overflow:visible!important}
+  .nav-trigger{padding:0 5px!important;font-size:12.5px!important}
+}

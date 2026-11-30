@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>GEX – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css">
+
+<link rel="stylesheet" href="/css/app.css">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/desk.css">
+<script src="/desk-shell.js"></script>
+</head>
+<body class="desk-interior">
+<main class="pw-page" id="root">
+<div class="pw-eyebrow">Options</div><h1>GEX &amp; Dynamic Hedging</h1>
+<p class="sub">Gamma Exposure ước tính từ chuỗi quyền chọn công khai (Nasdaq): OI × gamma Black-Scholes (IV suy ra từ giá mid). Gamma dương → dealer hedge làm dịu biến động; gamma âm → khuếch đại biến động. <b>Đây là bản ước tính tự tính, không trùng khớp hoàn toàn với dữ liệu của nhà cung cấp trả phí.</b></p>
+<div class="pw-row"><input class="pw-in" id="g-sym" value="SPY" size="8"><button class="pw-btn primary" id="g-go">Tính</button><span id="g-q" class="pw-note"></span></div>
+<span class="pw-badge" data-badge="/api/gex"></span><div class="pw-kpis" id="g-kpis"></div>
+<div class="pw-card"><h2>GEX theo strike ($ mỗi 1% biến động giá)</h2><canvas class="pw-cv" id="g-bars"></canvas></div>
+<div class="pw-card"><h2>Tổng GEX theo mức giá giả định (tìm Gamma Flip)</h2><canvas class="pw-cv" id="g-sweep"></canvas></div>
+<div class="pw-note" id="g-note"></div>
+</main>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/gex.js"></script>
+</body></html>

@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lịch – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css">
+
+<link rel="stylesheet" href="/css/app.css">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/desk.css">
+<script src="/desk-shell.js"></script>
+</head>
+<body class="desk-interior">
+<main class="pw-page" id="root">
+<div class="pw-eyebrow">Lịch</div><h1>Lịch Kinh Tế &amp; Báo Cáo Tài Chính</h1>
+<p class="sub">Lịch kinh tế (widget TradingView, múi giờ theo máy bạn) và lịch báo cáo thu nhập theo ngày (nguồn Nasdaq). Mã trong watchlist của bạn được đánh dấu.</p>
+<div class="pw-card"><h2>Lịch kinh tế Mỹ</h2><span class="pw-badge eod"><i class="dot"></i><b>Theo sự kiện</b> · TradingView Economic Calendar (widget miễn phí) · số liệu hiện khi cơ quan công bố</span><div class="pw-tvbox" id="econ" style="height:620px"></div></div>
+<div class="pw-card" id="earnings"><h2>Lịch báo cáo thu nhập (Earnings)</h2>
+<span class="pw-badge" data-badge="/api/earnings"></span><div class="pw-row"><button class="pw-btn" id="e-prev">‹</button><input class="pw-in" type="date" id="e-date"><button class="pw-btn" id="e-next">›</button><label class="pw-note"><input type="checkbox" id="e-wl"> chỉ mã trong watchlist</label><label class="pw-note"><input type="checkbox" id="e-big"> chỉ vốn hoá &gt; $10B</label></div>
+<div class="pw-tbl-wrap"><table class="pw-tbl" id="e-tbl"></table></div></div>
+</main>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/calendar.js"></script>
+</body></html>

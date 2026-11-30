@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Dầu &amp; Hormuz · Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg"><link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/research.css"><link rel="stylesheet" href="/hormuz-map.css"><link rel="stylesheet" href="/oil-desk.css">
+<script src="/desk-shell.js"></script><script type="module" src="/research-energy.js"></script><script type="module" src="/hormuz-observed.js"></script>
+</head>
+<body class="desk-interior">
+<main id="main-content" class="research-layout">
+  <header class="research-heading"><div><h1>Dầu &amp; Hormuz</h1><p>Giá dầu tham chiếu và tác động của kịch bản gián đoạn nguồn cung.</p></div><a class="quiet-link" href="/research.html">Bàn phân tích thị trường</a></header>
+  <div class="research-grid">
+    <section class="research-card full oil-atlas">
+      <div class="oil-head"><div><p class="oil-kicker">VỊNH BA TƯ</p><h2>Bản đồ vận chuyển dầu</h2></div><a href="#price-model" class="quiet-link">Tính giá Brent cân bằng ↓</a></div>
+      <div class="oil-map-wrap"><div id="hormuz-map"></div><div class="oil-map-summary"><span>Brent theo kịch bản</span><b id="map-price">—</b><small id="map-flow"></small></div></div>
+      <p class="research-details map-hint">Chọn tuyến để chỉnh lưu lượng giả định. Độ rộng tuyến thay đổi theo lưu lượng dầu giả định.</p>
+      <section id="hormuz-observed"><h3>Tàu qua Hormuz</h3><p id="ship-data" role="status">Đang lấy số liệu theo ngày từ IMF PortWatch…</p><p id="ship-note" class="research-details">Số lượt qua eo biển dựa trên AIS. <a href="https://portwatch.imf.org/datasets/3da2b9ca97684916b75c4013f95d18ab_0/about" target="_blank" rel="noopener">IMF PortWatch</a></p></section>
+    </section>
+    <section class="research-card" aria-labelledby="route-heading">
+      <div class="oil-head"><div><p class="oil-kicker">LƯU LƯỢNG GIẢ ĐỊNH</p><h2 id="route-heading">Nguồn cung theo tuyến</h2></div><button class="desk-btn" id="reset-flow" type="button">Đặt lại</button></div>
+      <p class="research-details">Hai dòng qua eo biển được tính riêng. Với đường ống, chỉ nhập phần xuất khẩu tăng thêm so với kỳ cơ sở. Đơn vị triệu thùng/ngày.</p>
+      <div id="route-inputs"></div>
+    </section>
+    <section class="research-card oil-model" id="price-model">
+      <p class="oil-kicker">MÔ HÌNH CÂN BẰNG CUNG – CẦU</p><h2>Giá Brent cân bằng</h2>
+      <div class="oil-price"><strong id="equilibrium">—</strong><span>USD/thùng</span></div><p id="model-status" class="research-details" role="status"></p>
+      <div class="research-kpis"><div class="research-kpi"><span>Dầu ra thị trường</span><b id="exports">—</b><small>triệu thùng/ngày</small></div><div class="research-kpi"><span id="balance-label">Thiếu hụt ròng</span><b id="imbalance">—</b><small>triệu thùng/ngày</small></div></div>
+      <div class="research-controls oil-inputs">
+        <label>Giá Brent cơ sở (USD/thùng)<input id="base-price" type="number" min="1" max="1000" step="any" placeholder="Đang lấy giá EIA"></label>
+        <label>Lưu lượng Hormuz cơ sở<input id="base-flow" type="number" min="0" max="50" step="any" value="20"></label>
+        <label>Cung toàn cầu cơ sở<input id="world-flow" type="number" min="1" max="200" step="any" value="105"></label>
+        <label>Độ co giãn cung<input id="supply-elasticity" type="number" min="0" max="2" step="any" value="0.10"></label>
+        <label>Độ co giãn cầu (trị tuyệt đối)<input id="demand-elasticity" type="number" min="0.01" max="2" step="any" value="0.15"></label>
+      </div>
+      <p class="research-details" id="reference-note"></p>
+      <p id="covered-share" class="research-details"></p><details><summary>Cách tính và giả định</summary><p>Đặt Δ bằng lưu lượng cơ sở trừ tổng dầu ra thị trường trong kịch bản. Với lượng cơ sở Q₀ và giá P₀, giá cân bằng là P₀ × [Q₀ / (Q₀ − Δ)]^(1 / (ε cung + |ε cầu|)). Dư cung cho kết quả dưới giá cơ sở.</p><p>Mô hình coi kỳ cơ sở đang cân bằng. Các lưu lượng và độ co giãn ban đầu là giả định có thể chỉnh. Phí vận chuyển, tồn kho, phản ứng chính sách và phí bảo hiểm rủi ro nằm ngoài phép tính.</p></details>
+    </section>
+    <section class="research-card full" aria-labelledby="oil-heading">
+      <h2 id="oil-heading">Giá dầu giao ngay</h2>
+      <form class="research-controls" id="oil-controls">
+        <label>Khoảng thời gian<select id="oil-period"><option value="30">30 ngày</option><option value="90" selected>90 ngày</option><option value="150">150 ngày</option></select></label>
+        <button class="desk-btn" type="submit">Cập nhật số liệu</button>
+      </form>
+      <p id="oil-status" class="research-status" role="status"></p>
+      <div class="research-kpis">
+        <div class="research-kpi"><span>Brent</span><b id="brent">—</b><small id="brent-date"></small></div>
+        <div class="research-kpi"><span>WTI</span><b id="wti">—</b><small id="wti-date"></small></div>
+        <div class="research-kpi"><span>Brent − WTI</span><b id="oil-spread">—</b><small id="spread-date"></small></div>
+      </div>
+      <canvas id="oil-chart" aria-label="Biểu đồ giá giao ngay Brent và WTI" role="img"></canvas>
+      <p class="research-details"><span class="oil-key">Brent</span> <span class="oil-key wti-key">WTI</span> · USD/thùng · <a href="https://fred.stlouisfed.org/series/DCOILBRENTEU" target="_blank" rel="noopener">Brent EIA/FRED</a> · <a href="https://fred.stlouisfed.org/series/DCOILWTICO" target="_blank" rel="noopener">WTI EIA/FRED</a></p>
+    </section>
+    <section class="research-card" aria-labelledby="eia-heading">
+      <h2 id="eia-heading">Số liệu lưu lượng EIA</h2>
+      <p class="research-details">Dùng số liệu đúng kỳ báo cáo làm mốc cho kịch bản. Số liệu lưu lượng được EIA công bố định kỳ.</p>
+      <div class="research-links">
+        <a href="https://www.eia.gov/international/analysis/special-topics/World_Oil_Transit_Chokepoints" target="_blank" rel="noopener">Lưu lượng qua các eo biển</a>
+        <a href="https://www.eia.gov/todayinenergy/detail.php?id=68485" target="_blank" rel="noopener">Cập nhật quý III/2026</a>
+      </div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

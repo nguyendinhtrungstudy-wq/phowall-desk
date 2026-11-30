@@ -1,0 +1,25 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nguồn dữ liệu · Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg"><link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/research.css"><link rel="stylesheet" href="/data-sources.css">
+<script src="/desk-shell.js"></script><script type="module" src="/data-sources.js"></script></head>
+<body class="desk-interior"><main id="main-content" class="research-layout source-audit">
+<header class="research-heading"><div><h1>Nguồn dữ liệu</h1><p>Kiểm tra nhịp cập nhật và thời điểm dữ liệu gần nhất theo từng nguồn.</p></div><button class="desk-btn" id="source-refresh" type="button">Kiểm tra lại</button></header>
+<section class="research-card" aria-labelledby="source-market">
+<h2 id="source-market">Giá và giao dịch</h2>
+<div class="audit-grid">
+<article><h3><a href="/research.html">Bitcoin và Ethereum</a></h3><span class="source-mode" data-mode="live">Luồng giao dịch</span><p>Coinbase Exchange · BTC/USD, ETH/USD.</p><p id="data-crypto">Đang kiểm tra giao dịch gần nhất…</p></article>
+<article><h3><a href="/market.html">Cổ phiếu Mỹ và ETF</a></h3><span class="source-mode" data-mode="limited">Theo phạm vi sàn</span><p>Finnhub cung cấp giao dịch IEX. CNBC cung cấp giá tham chiếu và các mã chưa nhận giao dịch IEX.</p><p id="data-stock">Đang kiểm tra luồng IEX…</p></article>
+<article><h3><a href="/market.html">Chỉ số, lợi suất và futures</a></h3><span class="source-mode" data-mode="limited">Theo từng hợp đồng</span><p>Giá từ CNBC theo mốc của từng mã. Quyền dữ liệu giao dịch của sàn cần để có luồng futures hoặc chỉ số thời gian thực.</p><ul id="data-cnbc"><li>Đang kiểm tra báo giá…</li></ul></article>
+<article><h3><a href="/heatmap.html">Bản đồ nhiệt</a></h3><span class="source-mode" data-mode="limited">Theo widget</span><p>Dữ liệu do TradingView cung cấp. Widget cổ phiếu miễn phí có độ trễ do nhà cung cấp quy định. <a href="https://en.tradingview.com/widget-docs/faq/data/" target="_blank" rel="noopener">Quyền dữ liệu widget ↗</a></p></article>
+<article><h3><a href="/stock-flow.html">Dòng tiền và quyền chọn</a></h3><span class="source-mode" data-mode="limited">Phụ thuộc quyền giao dịch</span><p id="data-flow"></p><p id="data-options"></p><p>GEX và bộ quét Nasdaq dùng dữ liệu định kỳ. Open interest là số của kỳ công bố.</p></article>
+<article><h3><a href="/internals.html">Bộ lọc và độ rộng thị trường</a></h3><span class="source-mode" data-mode="limited">Bản chụp từ nguồn</span><p>Bộ lọc nhận bản chụp từ Nasdaq Screener. Độ rộng thị trường dùng báo giá CNBC và các quan sát lịch sử. Biểu đồ RRG tính theo nến ngày.</p><p id="data-screener"></p><p id="data-internals"></p></article>
+</div></section>
+<section class="research-card" aria-labelledby="source-release">
+<h2 id="source-release">Dữ liệu theo lịch công bố</h2>
+<div class="audit-grid">
+<article><h3><a href="/energy.html">Dầu giao ngay và Hormuz</a></h3><span class="source-mode">Theo ngày quan sát</span><p>EIA/FRED cho giá dầu. PortWatch cho số lượt tàu theo AIS. Lưu lượng trên bản đồ là giả định mô phỏng.</p><p id="data-oil"></p><p id="data-ships"></p></article>
+<article><h3><a href="/calendar.html">Vĩ mô và thanh khoản</a></h3><span class="source-mode">Theo ngày, tuần hoặc kỳ công bố</span><p>Lịch sự kiện ghi thời điểm dự kiến. FRED cập nhật từng chuỗi theo lịch riêng. Số liệu tài chính và thanh khoản dùng kỳ công bố mới nhất.</p><p id="data-macro"></p></article>
+<article><h3><a href="/stock.html">Báo cáo, khuyến nghị, 13F</a></h3><span class="source-mode">Theo hồ sơ và phiên</span><p>SEC EDGAR và công bố doanh nghiệp cho số liệu cơ bản. Khuyến nghị kỹ thuật theo giá đóng cửa. 13F và giao dịch Quốc hội theo ngày hồ sơ được nộp.</p><p id="data-filings"></p></article>
+<article><h3><a href="/news.html">Tin tức</a></h3><span class="source-mode">Theo lúc nguồn đăng</span><p>Bảng tin lấy từ RSS và nguồn chính thức. Bài tiếng Việt có thêm thời gian xử lý bản dịch.</p><p id="data-news"></p></article>
+</div></section>
+</main></body></html>

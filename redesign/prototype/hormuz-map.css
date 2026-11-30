@@ -1,0 +1,57 @@
+.hm-map {
+  --hm-ink:#dcebe8;
+  --hm-sea:#0e2b38;
+  background:var(--hm-sea);
+  color:var(--hm-ink);
+  border:1px solid #264752;
+  border-radius:16px;
+  overflow:hidden;
+  color-scheme:dark;
+  font-family:inherit;
+}
+.hm-stage {position:relative; isolation:isolate; overflow:hidden; height:auto; aspect-ratio:1000 / 570; max-height:530px; background:radial-gradient(ellipse at 52% 72%,#184552 0%,#103542 43%,#102732 100%);}
+.hm-canvas {display:block; width:100%; height:100%; touch-action:pan-y; user-select:none; cursor:grab; outline-offset:-3px;}
+.hm-canvas:active {cursor:grabbing;}
+.hm-grid {fill:none;stroke:#70aab2;stroke-width:.75;stroke-dasharray:1 8;opacity:.27;pointer-events:none;}
+.hm-land path {fill:#283b3d;stroke:#4c6060;stroke-width:.95;stroke-linejoin:round;}
+.hm-names,.hm-cities {pointer-events:none;}
+.hm-names text {text-anchor:middle;fill:#a5b6b1;letter-spacing:.13em;font-size:11px;font-weight:650;}
+.hm-names .hm-water {fill:#80aaaf;font-size:12px;letter-spacing:.07em;font-style:italic;text-transform:none;font-weight:500;}
+.hm-cities circle {stroke:#0d242c;stroke-width:1.2;fill:#eff4df;}
+.hm-cities text {font-family:inherit;font-size:10px;fill:#e1e8dc;font-weight:550;paint-order:stroke;stroke:#25383b;stroke-width:2.5px;stroke-linejoin:round;}
+.hm-route,.hm-label {cursor:pointer;}
+.hm-route-hit {stroke:transparent;stroke-width:18;fill:none;}
+.hm-flow {fill:none;stroke:var(--hm-route);stroke-linecap:round;stroke-linejoin:round;transition:stroke-width .15s ease;opacity:.9;}
+.hm-label rect {fill:#10292f;stroke:#729094;stroke-opacity:.7;stroke-width:.9;}
+.hm-label .hm-route-name {fill:var(--hm-route);font-size:11px;font-weight:650;}
+.hm-label .hm-value {fill:#f1f7f4;font-size:14px;font-weight:650;font-variant-numeric:tabular-nums;}
+.hm-label:focus {outline:none;}
+.hm-label:is(:hover,:focus-visible,.is-selected) rect {stroke:var(--hm-route);stroke-width:2;stroke-opacity:1;}
+.hm-route:is(:hover,.is-selected) .hm-flow {opacity:1;filter:drop-shadow(0 0 2px var(--hm-route));}
+.hm-bar {position:absolute;inset:12px 12px auto auto;display:flex;flex-direction:column;gap:4px;}
+.hm-bar button {display:grid;place-items:center;width:32px;height:32px;border-radius:7px;border:1px solid #446169;background:#102a32f2;color:#e3f3ef;cursor:pointer;padding:6px;}
+.hm-bar svg {width:100%;height:100%;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.7;}
+.hm-bar button:disabled {opacity:.43;cursor:default;}
+.hm-bar button:enabled:hover {background:#21505c;}
+.hm-map button:focus-visible,.hm-canvas:focus-visible {outline:2px solid #d1fbdc;}
+.hm-credit {position:absolute;bottom:4px;right:6px;padding:1px 4px;border-radius:3px;background:#112b33cf;color:#b9cbca;font-size:9px;pointer-events:none;letter-spacing:.015em;}
+.hm-routes {display:flex;align-items:stretch;flex-wrap:wrap;background:#112a31;border-top:1px solid #3b565a;}
+.hm-routes button {flex:1 1 auto;min-height:43px;display:flex;align-items:center;justify-content:space-between;gap:6px;border:0;border-right:1px solid #344e52;background:transparent;color:#ecf3f1;padding:8px 10px;font:inherit;font-size:11px;cursor:pointer;}
+.hm-routes button:last-child {border-right:0;}
+.hm-routes button:hover,.hm-routes button[aria-pressed=true] {background:#213e43;}
+.hm-routes span::before {display:inline-block;content:'';margin-right:6px;width:7px;height:7px;border-radius:100%;background:var(--hm-route);}
+.hm-routes strong {color:var(--hm-route);font-size:12px;font-variant-numeric:tabular-nums;}
+.hm-map:fullscreen,.hm-map.hm-expanded {border:0;border-radius:0;background:#112a31;display:flex;flex-direction:column;justify-content:center;}
+.hm-map.hm-expanded {position:fixed;inset:0;z-index:9999;}
+.hm-map:fullscreen .hm-stage,.hm-map.hm-expanded .hm-stage {flex:1;max-height:none;aspect-ratio:auto;}
+@media(max-width:640px) {
+  .hm-stage {min-height:224px;aspect-ratio:1.55;}
+  .hm-bar {inset:6px 6px auto auto;flex-direction:row;gap:3px;}
+  .hm-bar button {width:30px;height:30px;}
+  .hm-routes {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));}
+  .hm-routes button {font-size:12px;border-bottom:1px solid #344e52;}
+  .hm-routes button:last-child {grid-column:1/-1;}
+  .hm-routes strong {font-size:13px;}
+  .hm-credit {font-size:8px;}
+}
+@media(prefers-reduced-motion:reduce){.hm-flow{transition:none;}}

@@ -1,0 +1,9 @@
+.source-audit .research-card + .research-card{margin-top:16px}
+.audit-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px}
+.audit-grid article{min-width:0;border:1px solid var(--desk-line);border-radius:9px;padding:12px;line-height:1.5}
+.audit-grid h3{font:650 1.1rem var(--desk-serif);margin:0 0 8px}
+.audit-grid p{margin:7px 0 0;font-size:.87rem}
+.audit-grid ul{padding-inline-start:18px;font-size:.87rem;margin-bottom:0}
+.audit-grid p:empty{display:none}
+.source-mode{display:inline-block;font-size:.73rem;background:var(--desk-subtle);border-radius:7px;font-weight:650;padding:3px 7px}
+.source-mode[data-mode=live]{color:var(--desk-accent)}

@@ -1,0 +1,12 @@
+{
+  "name": "elevategears-desk-preview",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node worker/build.mjs",
+    "dev": "node worker/dev.mjs"
+  },
+  "dependencies": {
+    "ws": "8.18.3"
+  }
+}

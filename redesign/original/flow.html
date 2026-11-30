@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Options Flow – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css">
+
+<link rel="stylesheet" href="/css/app.css">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/desk.css">
+<script src="/desk-shell.js"></script>
+</head>
+<body class="desk-interior">
+<main class="pw-page" id="root">
+<div class="pw-eyebrow">Options</div><h1>Options Flow bất thường</h1>
+<p class="sub">Các hợp đồng có khối lượng trong ngày lớn so với open interest và premium cao (volume × giá × 100). Dữ liệu từ chuỗi quyền chọn công khai (Nasdaq) – <b>không phải</b> luồng lệnh từng giao dịch (sweep/block) như nhà cung cấp trả phí, nhưng đủ để thấy tiền lớn đang tập trung ở đâu.</p>
+<div class="pw-row"><input class="pw-in" id="f-syms" size="60" value="SPY,QQQ,IWM,NVDA,TSLA,AAPL,AMD,MSFT,META,AMZN,GOOGL,PLTR,MU,AVGO"><button class="pw-btn primary" id="f-go">Quét</button><span class="pw-note" id="f-time"></span></div>
+<div class="pw-card"><span class="pw-badge" data-badge="/api/flow"></span><div class="pw-tbl-wrap"><table class="pw-tbl" id="f-tbl"><tr><td class="pw-load">Đang quét…</td></tr></table></div></div>
+</main>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/flow.js"></script>
+</body></html>

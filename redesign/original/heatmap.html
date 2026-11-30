@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bản Đồ Nhiệt – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css">
+
+<link rel="stylesheet" href="/css/app.css">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/desk.css">
+<script src="/desk-shell.js"></script>
+</head>
+<body class="desk-interior">
+<main class="pw-page" id="root">
+<div class="pw-eyebrow">Heatmap</div><h1>Bản Đồ Nhiệt</h1>
+<p class="sub"><a class="pw-btn" href="/stock-flow.html">Dòng tiền</a> <a href="/research.html">Tương quan và sức mạnh ngành</a></p>
+<div class="pw-card">
+<div class="pw-tabs" id="hm-tabs" aria-label="Thị trường trên bản đồ nhiệt">
+  <button type="button" class="pw-tab active" data-t="tv-sp" aria-pressed="true">TradingView S&amp;P 500</button>
+  <button type="button" class="pw-tab" data-t="tv-nq" aria-pressed="false">TradingView Nasdaq 100</button>
+  <button type="button" class="pw-tab" data-t="tv-all" aria-pressed="false">TradingView toàn thị trường Mỹ</button>
+</div>
+<p class="pw-note">TradingView cung cấp dữ liệu cho bản đồ. Độ trễ tùy thị trường và quyền của widget. <a href="/data-sources.html">Kiểm tra nguồn dữ liệu</a></p>
+<div id="hm-tv" class="pw-tvbox" style="height:clamp(440px,72vh,740px)"></div>
+<noscript>Cần bật JavaScript để xem bản đồ nhiệt.</noscript>
+</div>
+</main>
+<script src="/js/common.js"></script><script src="/js/heatmap.js"></script>
+</body></html>

@@ -1,0 +1,17 @@
+.oil-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.research-layout .oil-kicker{font:700 .68rem var(--desk-sans);letter-spacing:.14em;color:var(--desk-accent);margin:0 0 6px}
+.oil-head h2{margin:0}.oil-head .desk-btn{padding:6px 11px}.oil-model{scroll-margin-top:80px}
+.oil-model .oil-price{display:flex;align-items:baseline;gap:9px;margin:6px 0 2px}
+.oil-price strong{font:700 clamp(2.6rem,5vw,4rem)/1.12 var(--desk-serif);color:var(--desk-accent);font-variant-numeric:tabular-nums}
+.oil-model details{border-top:1px solid var(--desk-line);padding:12px 0 0;color:var(--desk-muted);font-size:.88rem}.oil-model summary{cursor:pointer;font-weight:650}.oil-model details p{margin:9px 0}
+.oil-inputs{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr))}
+.route-control{padding:8px 0;border-top:1px solid var(--desk-line);font-size:.9rem}.route-control>div{display:flex;align-items:center;gap:15px}
+.route-control input[type=range]{width:100%;min-width:30px;accent-color:var(--desk-accent)}
+.route-control input[type=number]{width:5rem;border:1px solid var(--desk-line);background:var(--desk-bg);color:var(--desk-text);border-radius:6px;padding:7px;font:inherit}
+.research-layout .map-hint{margin:10px 0 0}
+
+.oil-map-wrap{position:relative}.oil-map-summary{position:absolute;top:12px;left:12px;display:grid;gap:1px;border:1px solid #668c88;border-radius:8px;padding:8px 12px;background:#0d2933ed;color:#ecfaf7;pointer-events:none;font-variant-numeric:tabular-nums}.oil-map-summary span,.oil-map-summary small{font-size:.72rem;color:#bfdbd9}.oil-map-summary b{font-size:1.08rem}
+@media(max-width:650px){.oil-map-summary{position:static;display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;margin-top:6px}.oil-map-summary small{flex-basis:100%}}
+#hormuz-observed{margin-top:15px;border-top:1px solid var(--desk-line);padding-top:10px}
+#hormuz-observed h3{margin:0 0 6px}
+#hormuz-observed p{margin-bottom:5px}

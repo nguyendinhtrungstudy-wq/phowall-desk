@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>RRG – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css">
+
+<link rel="stylesheet" href="/css/app.css">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/desk.css">
+<script src="/desk-shell.js"></script>
+</head>
+<body class="desk-interior">
+<main class="pw-page" id="root">
+<div class="pw-eyebrow">Nghiên cứu</div><h1>RRG – Vòng Quay Ngành</h1>
+<p class="sub">Relative Rotation Graph cho 11 nhóm ngành SPDR so với SPY (dữ liệu tuần). RS-Ratio = sức mạnh tương đối so với trung bình 14 tuần; RS-Momentum = thay đổi 5 tuần của RS-Ratio. <b>Công thức xấp xỉ JdK RS-Ratio, không đồng nhất với bản gốc của StockCharts/Optuma.</b> Vòng quay thuận chiều kim đồng hồ: Improving → Leading → Weakening → Lagging.</p>
+<div class="pw-row"><input class="pw-in" id="r-syms" size="50" value=""><input class="pw-in" id="r-bench" size="6" value="SPY"><button class="pw-btn primary" id="r-go">Vẽ</button><span class="pw-note">Có thể nhập mã khác (cổ phiếu, ETF) cách nhau bằng dấu phẩy.</span></div>
+<div class="pw-card"><span class="pw-badge" data-badge="/api/rrg"></span><canvas class="pw-cv" id="r-cv"></canvas><div class="pw-note" id="r-note"></div></div>
+<div class="pw-card"><div class="pw-tbl-wrap"><table class="pw-tbl" id="r-tbl"></table></div></div>
+</main>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script>
+<script src="/js/rrg.js"></script>
+</body></html>

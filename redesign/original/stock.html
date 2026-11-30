@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="vi" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cổ phiếu – Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/css/fonts.css">
+
+<link rel="stylesheet" href="/css/app.css"><link rel="stylesheet" href="/css/rtchart.css">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/daily-signal.css">
+<script src="/desk-shell.js"></script>
+</head>
+<body class="desk-interior">
+<main class="pw-page" id="root">
+<div class="pw-eyebrow" id="st-eyebrow">Cổ phiếu</div><h1 id="st-title">…</h1><span class="pw-badge" data-badge="/api/quotes"></span><div id="st-price" class="pw-row" style="font-size:18px"></div>
+<div class="pw-row"><button class="pw-btn" id="st-watch">☆ Thêm vào watchlist</button><a class="pw-btn" id="st-gex" href="#">GEX</a><a class="pw-btn" id="st-fin" href="#">Tài chính 20 năm</a></div>
+<section class="pw-card daily-call" aria-labelledby="daily-call-heading">
+<div class="daily-call-head"><h2 id="daily-call-heading">Khuyến nghị theo phiên</h2><span id="daily-session"></span></div>
+<p id="daily-action" role="status">Đang đọc dữ liệu…</p><p id="daily-summary"></p>
+<div class="daily-lenses">
+<section id="daily-fund"><h3>Cơ bản doanh nghiệp</h3><b></b><ul></ul><small></small></section>
+<section id="daily-tech"><h3>Kỹ thuật</h3><b></b><ul></ul><small></small></section>
+<section id="daily-macro"><h3>Vĩ mô Mỹ</h3><b></b><ul></ul><small></small></section>
+</div>
+<details id="daily-method"><summary>Cách tính và nguồn dữ liệu</summary>
+<p>Mức “Cân nhắc mua” yêu cầu cơ bản, kỹ thuật và vĩ mô cùng ủng hộ. Khi cơ bản suy yếu, hệ thống ưu tiên thận trọng. Thiếu dữ liệu ở bất kỳ phần nào thì hệ thống tạm giữ khuyến nghị.</p>
+<p>Cơ bản dùng kỳ báo cáo gần nhất có thể so sánh từ SEC hoặc thông cáo chính thức của doanh nghiệp. Với doanh nghiệp thông thường, mức tích cực cần doanh thu tăng từ 3%, lợi nhuận dương và giữ được mức cùng kỳ, cùng dòng tiền hoạt động dương nếu nguồn có số liệu. Với ngân hàng, hệ thống xét lợi nhuận ròng và trình bày ROE từ CNBC để tham khảo.</p>
+<p>Kỹ thuật dùng giá đóng cửa, SMA20, SMA50 và mức biến động 20 phiên. Vĩ mô dùng điều kiện tài chính chung của Mỹ so với trung bình lịch sử và biến động lợi suất 10 năm qua 20 kỳ quan sát (ngưỡng ±10 điểm cơ bản). Tác động có thể khác nhau theo ngành.</p>
+<p>Nguồn dữ liệu · <a id="daily-sec" href="https://www.sec.gov/edgar/search/" target="_blank" rel="noopener">SEC EDGAR</a> · Nasdaq/CNBC · <a href="https://fred.stlouisfed.org/series/NFCI" target="_blank" rel="noopener">Chicago Fed NFCI</a> · <a href="https://fred.stlouisfed.org/series/DGS10" target="_blank" rel="noopener">Lợi suất 10 năm</a></p></details></section>
+<div class="pw-card"><div class="pw-row" style="margin-bottom:8px"><span class="rt-tabs"><button type="button" id="st-tab-rt" class="is-on">Finnhub</button><button type="button" id="st-tab-tv">TradingView</button></span><a class="pw-btn" href="/charts.html">Đa biểu đồ</a></div>
+<div id="st-rt" style="height:600px;position:relative"></div><div id="st-tvwrap" hidden><span class="pw-tvb"></span><p id="st-tv-symbol" class="pw-note" hidden></p><div class="pw-tvbox" id="st-chart" style="height:560px"></div></div></div>
+<div class="pw-grid c2"><div class="pw-card"><h2>Chỉ số chính</h2><span class="pw-badge" data-badge="/api/quotes"></span><div id="st-stats"></div></div><div class="pw-card"><h2>Nhận định kỹ thuật (theo quy tắc, không phải AI)</h2><div id="st-tech"></div></div></div>
+<div class="pw-grid c2"><div class="pw-card"><h2>Hồ sơ công ty</h2><span class="pw-badge q"><i class="dot"></i><b>Theo quý</b> · TradingView company profile widget</span><div class="pw-tvbox" id="st-profile" style="height:380px"></div></div><div class="pw-card"><h2>Báo cáo tài chính (TradingView)</h2><div class="pw-tvbox" id="st-fundamental" style="height:380px"></div></div></div>
+<div class="pw-card"><h2>Tin tức về mã này</h2><span class="pw-badge" data-badge="/api/news"></span><div class="pw-news" id="st-news"><div class="pw-load">Đang tải…</div></div></div>
+</main>
+<script src="/vendor/lightweight-charts.standalone.production.js"></script>
+<script src="/js/common.js"></script><script src="/js/charts.js"></script><script src="/js/rtchart.js"></script>
+<script src="/js/stock.js"></script><script type="module" src="/daily-signal.js"></script>
+</body></html>

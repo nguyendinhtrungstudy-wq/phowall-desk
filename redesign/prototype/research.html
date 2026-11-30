@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Bàn phân tích thị trường · Phố Wall Desk</title>
+<link rel="icon" href="/img/favicon.svg"><link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/research.css">
+<script src="/desk-shell.js"></script><script defer src="/js/common.js"></script><script type="module" src="/research-market.js"></script>
+</head>
+<body class="desk-interior">
+<main id="main-content" class="research-layout">
+  <header class="research-heading"><div><h1>Bàn phân tích thị trường</h1><p>So sánh tài sản và theo dõi sức mạnh các ngành của thị trường Mỹ.</p></div></header>
+  <nav class="research-nav" aria-label="Phân tích thị trường">
+    <a href="/heatmap.html">Bản đồ nhiệt</a><a href="/internals.html">Độ rộng thị trường</a><a href="/research.html" aria-current="page">Tương quan</a>
+    <a href="#sector-heading">Sức mạnh ngành</a><a href="/rrg.html">RRG</a><a href="/liquidity.html">Thanh khoản vĩ mô</a>
+    <a href="/options-live.html">Options Flow</a><a href="/energy.html">Dầu &amp; Hormuz</a>
+  </nav>
+  <section aria-labelledby="correlation-heading" class="research-card">
+    <h2 id="correlation-heading">Tương quan liên thị trường</h2>
+    <form class="research-controls" id="correlation-form">
+      <label>Mã (2–6 mã, cách nhau bằng dấu phẩy)<input id="symbols" value="QQQ, GLD, BTC-USD" required maxlength="80" autocomplete="off"></label>
+      <label>Từ ngày<input type="date" id="start-date" required></label>
+      <label>Đến ngày<input type="date" id="end-date" required></label>
+      <label>Tần suất<select id="frequency"><option value="daily">Ngày</option><option value="weekly">Tuần</option></select></label>
+      <label>Cửa sổ trượt<select id="window-size"><option value="10">10 kỳ</option><option value="20" selected>20 kỳ</option><option value="40">40 kỳ</option></select></label>
+      <button class="desk-btn primary-action" type="submit">Tính tương quan</button>
+    </form>
+    <p id="corr-status" class="research-status" role="status"></p>
+    <div class="research-grid">
+      <section aria-labelledby="matrix-heading"><h3 id="matrix-heading">Ma trận Pearson</h3><div class="research-tbl-wrap" id="matrix"></div></section>
+      <section aria-labelledby="rolling-heading"><h3 id="rolling-heading">Tương quan trượt</h3><p class="research-details" id="pair-summary">Chọn một ô trong ma trận để xem cặp mã.</p><canvas id="rolling-chart" role="img" aria-label="Biểu đồ tương quan trượt"></canvas></section>
+    </div>
+    <p class="method-note">Tính Pearson trên lợi suất log của các kỳ có giá chung. Cổ phiếu dùng giá đóng cửa phiên Mỹ, crypto dùng giá đóng cửa ngày UTC. Khung tuần dùng lần quan sát chung cuối tuần.</p>
+  </section>
+  <section class="research-card" aria-labelledby="sector-heading">
+    <h2 id="sector-heading">Sức mạnh ngành so với SPY</h2>
+    <p id="sectors-status" class="research-status" role="status"></p>
+    <div class="research-kpis"><div class="research-kpi"><span>Bitcoin · Coinbase Exchange</span><b id="btc-price">—</b><small id="btc-status">Đang tải giao dịch gần nhất…</small></div><div class="research-kpi"><span>Ethereum · Coinbase Exchange</span><b id="eth-price">—</b><small id="eth-status">Đang tải giao dịch gần nhất…</small></div></div>
+    <div class="research-tbl-wrap"><table class="research-tbl">
+      <thead><tr><th scope="col">Ngành / ETF</th><th scope="col">Giá USD</th><th scope="col">Trong phiên</th><th scope="col">So với SPY</th></tr></thead>
+      <tbody id="sectors-table"><tr><td colspan="4">Đang tải báo giá…</td></tr></tbody>
+    </table></div>
+    <p class="method-note">Chênh lệch so với SPY tính theo điểm phần trăm. Finnhub IEX cập nhật giao dịch trong phiên khi có kết nối. CNBC cung cấp báo giá nền.</p>
+  </section>
+  <section class="research-card" aria-labelledby="tool-heading">
+    <h2 id="tool-heading">Công cụ nghiên cứu</h2>
+    <div class="research-links">
+      <a href="/screener.html">Bộ lọc cổ phiếu</a><a href="/gex.html">Gamma Exposure</a><a href="/calendar.html">Lịch kinh tế</a><a href="/er.html">Lịch báo cáo tài chính</a>
+      <a href="/13f.html">Danh mục quỹ 13F</a><a href="/congress.html">Giao dịch Quốc hội</a><a href="/charts.html">Đa biểu đồ</a><a href="/squawk.html">Tin nóng</a>
+    </div>
+  </section>
+</main>
+</body>
+</html>

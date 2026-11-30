@@ -1,0 +1,20 @@
+.daily-call { margin-top:16px; border-top:3px solid var(--desk-accent); }
+.daily-call-head { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 12px; }
+.daily-call-head h2 { margin:0; }
+#daily-session, #daily-method { color:var(--desk-muted); font-size:.82rem; }
+#daily-action { font:600 clamp(1.15rem,2vw,1.55rem)/1.3 var(--desk-serif); margin:8px 0; }
+#daily-action[data-tone="buy"] { color:var(--desk-accent); }
+#daily-action[data-tone="caution"] { color:var(--desk-red); }
+#daily-reasons { margin:10px 0 12px; padding-left:1.3em; line-height:1.7; font-variant-numeric:tabular-nums; }
+#daily-method summary { cursor:pointer; width:fit-content; }
+#daily-method p { max-width:85ch; margin:.5rem 0 0; line-height:1.6; }
+.daily-lenses{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;border-block:1px solid var(--desk-line);padding:14px 0;margin:14px 0}
+.daily-lenses h3{font:650 1.08rem/1.25 var(--desk-serif);margin:0 0 7px}
+.daily-lenses section + section{border-inline-start:1px solid var(--desk-line);padding-inline-start:16px}
+.daily-lenses section[data-state=positive]>b{color:var(--desk-accent)}
+.daily-lenses section[data-state=negative]>b{color:var(--desk-red)}
+.daily-lenses ul{font-size:.88rem;line-height:1.55;margin:7px 0;padding-inline-start:1rem}
+.daily-lenses li + li{margin-block-start:5px}
+.daily-lenses small{color:var(--desk-muted)}
+#daily-summary{margin:0}
+@media(max-width:800px){.daily-lenses{grid-template-columns:1fr}.daily-lenses section + section{border-inline-start:0;padding-inline-start:0;border-top:1px solid var(--desk-line);padding-block-start:12px}}
