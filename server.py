@@ -874,14 +874,14 @@ _nasdaq_skip_code = ''
 def nasdaq_blocked():
     return time.time() < _nasdaq_skip_until
 
-def nasdaq(path):
-    """Nasdaq public JSON. After a 403/429 from a datacenter IP, skip further calls briefly
+def nasdaq(path, timeout=25):
+    """Nasdaq public JSON. After a 403/429/timeout from a datacenter IP, skip further calls briefly
     so pages fall through to Yahoo/CNBC instead of hammering a blocked endpoint."""
     global _nasdaq_skip_until, _nasdaq_skip_code
     if nasdaq_blocked():
         raise RuntimeError('Nasdaq tạm bỏ qua (HTTP %s)' % _nasdaq_skip_code)
     try:
-        return jget('https://api.nasdaq.com' + path, headers={
+        return jget('https://api.nasdaq.com' + path, timeout=timeout, headers={
             'Accept': 'application/json, text/plain, */*',
             'Origin': 'https://www.nasdaq.com',
             'Referer': 'https://www.nasdaq.com/',
@@ -890,6 +890,12 @@ def nasdaq(path):
         if e.code in (403, 429):
             _nasdaq_skip_until = time.time() + (180 if e.code == 429 else 600)
             _nasdaq_skip_code = str(e.code)
+        raise
+    except Exception as e:
+        msg = str(e).lower()
+        if isinstance(e, TimeoutError) or 'timed out' in msg or 'timeout' in msg:
+            _nasdaq_skip_until = time.time() + 180
+            _nasdaq_skip_code = 'timeout'
         raise
 
 def asset_class(sym):
@@ -1256,21 +1262,11 @@ def get_earnings(date):
     return cached('earn:' + date, 900, go)
 
 def get_screener(exchange='nasdaq', sort='marketCap', order='desc', limit=50):
-    def go():
-        if not nasdaq_blocked():
-            try:
-                d = nasdaq(f'/api/screener/stocks?tableonly=true&limit={limit}&exchange={exchange}&sortColumn={sort}&sortOrder={order}')
-                rows = ((d.get('data') or {}).get('table') or {}).get('rows') or (d.get('data') or {}).get('rows') or []
-                if rows:
-                    return rows
-            except Exception:
-                pass
-        # Live fallback: CNBC batch quotes on the local universe, same shape as Nasdaq rows.
-        all_rows = screener_all() or []
+    def from_all(all_rows):
         key_map = {'marketCap': 'mc', 'pctchange': 'cp', 'volume': 'v', 'lastsale': 'p', 'netchange': 'c'}
         field = key_map.get(sort, 'mc')
         rev = (order or 'desc').lower() != 'asc'
-        ranked = sorted(all_rows, key=lambda r: (r.get(field) is not None, r.get(field) or 0), reverse=rev)
+        ranked = sorted(all_rows or [], key=lambda r: (r.get(field) is not None, r.get(field) or 0), reverse=rev)
         out = []
         for r in ranked[:int(limit) or 50]:
             out.append({
@@ -1279,10 +1275,40 @@ def get_screener(exchange='nasdaq', sort='marketCap', order='desc', limit=50):
                 'marketCap': r.get('mc'), 'sector': r.get('sec'), 'industry': r.get('ind'),
                 'country': r.get('ctry'), 'ipoyear': r.get('ipo'),
             })
+        return out
+    def go():
+        if not nasdaq_blocked():
+            try:
+                d = nasdaq(f'/api/screener/stocks?tableonly=true&limit={limit}&exchange={exchange}&sortColumn={sort}&sortOrder={order}', timeout=8)
+                rows = ((d.get('data') or {}).get('table') or {}).get('rows') or (d.get('data') or {}).get('rows') or []
+                if rows:
+                    _SCREENER_SRC['name'] = 'Nasdaq screener'
+                    return rows
+            except Exception:
+                pass
+        all_rows = screener_all() or []
+        out = from_all(all_rows)
         if not out:
             raise RuntimeError('screener empty')
         return out
-    return cached(f'scr:{exchange}:{sort}:{order}:{limit}', 300, go, persist=True, max_stale=7 * 86400, bg_refresh=True, wait=8)
+    last = _screener_last_good()
+    key = f'scr:{exchange}:{sort}:{order}:{limit}'
+    if last and _cache_get(key, load_disk=True) is None:
+        ranked = from_all(last[1])
+        if ranked:
+            with _lock:
+                if key not in _cache:
+                    _cache[key] = (last[0], ranked)
+    try:
+        return cached(key, 300, go, persist=True, max_stale=-1, bg_refresh=True, wait=1)
+    except LoadingError:
+        if last:
+            _note(last[0], True)
+            _SCREENER_SRC['name'] = 'Bản lưu screener · đang cập nhật'
+            out = from_all(last[1])
+            if out:
+                return out
+        raise
 
 def search_symbols(q):
     q = (q or '').strip()
@@ -2155,7 +2181,7 @@ FUT_NAMES = {'ES': 'E-mini S&P 500', 'NQ': 'E-mini Nasdaq-100', 'YM': 'E-mini Do
 _SCREENER_SRC = {'name': 'Nasdaq screener'}
 
 def _screener_from_nasdaq():
-    d = nasdaq('/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true')
+    d = nasdaq('/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true', timeout=8)
     rows = (d.get('data') or {}).get('rows') or []
     out = []
     for r in rows:
@@ -2186,8 +2212,11 @@ def _screener_from_quotes():
                 symbols.append(s); names[s] = s; secs[s] = secs.get(s) or ''
     except Exception:
         pass
+    # Use a cached universe only. Building symbol_universe() can hang on Nasdaq download=true.
     try:
-        for it in (symbol_universe() or [])[:400]:
+        uni = _cache_get('symbols:universe', load_disk=True)
+        uni_rows = (uni[1] if uni else None) or []
+        for it in uni_rows[:400]:
             s = (it.get('symbol') or '').upper()
             if s and s not in names and re.match(r'^[A-Z]{1,5}$', s):
                 symbols.append(s); names[s] = it.get('name') or s; secs[s] = it.get('exchange') or ''
@@ -2225,7 +2254,36 @@ def _screener_from_quotes():
     _SCREENER_SRC['name'] = 'CNBC quotes · S&P 500 / Nasdaq-100 / vũ trụ mã'
     return out
 
+def _load_screener_seed():
+    path = os.path.join(DATA_DIR, 'screener_seed.json')
+    try:
+        d = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return None
+    rows = d.get('payload') if isinstance(d, dict) else d
+    if not (isinstance(rows, list) and len(rows) >= 20):
+        return None
+    t = _seed_timestamp(d if isinstance(d, dict) else {})
+    return t, rows
+
+def _screener_last_good():
+    """In-memory, disk cache, or committed seed — whichever has a usable row list."""
+    hit = _cache_get('screener:all', load_disk=True)
+    if hit and isinstance(hit[1], list) and len(hit[1]) >= 20:
+        return hit
+    seed = _load_screener_seed()
+    if not seed:
+        return None
+    t, rows = seed
+    with _lock:
+        cur = _cache.get('screener:all')
+        if cur is None or not (isinstance(cur[1], list) and len(cur[1]) >= 20) or cur[0] < t:
+            _cache['screener:all'] = (t, rows)
+            return (t, rows)
+        return cur
+
 def screener_all():
+    last = _screener_last_good()
     def go():
         if not nasdaq_blocked():
             try:
@@ -2235,7 +2293,14 @@ def screener_all():
             except Exception:
                 pass
         return _screener_from_quotes()
-    return cached('screener:all', 120, go, persist=True, max_stale=7 * 86400, bg_refresh=True, wait=8)
+    try:
+        return cached('screener:all', 120, go, persist=True, max_stale=-1, bg_refresh=True, wait=1)
+    except LoadingError:
+        if last:
+            _note(last[0], True)
+            _SCREENER_SRC['name'] = 'Bản lưu screener · đang cập nhật'
+            return last[1]
+        raise
 
 # ---------------------------------------------------------------- Market internals (own build from S&P 500 + Nasdaq-100 quotes)
 def sp500_list():
@@ -3425,6 +3490,8 @@ def freshness_headers(path, res, meta):
                 data_time = _iso_max(last_pts)
         elif path in ('/api/screener', '/api/screener/all'):
             source = _SCREENER_SRC.get('name') or source
+            if meta.get('stale'):
+                note = 'Bản lưu · đang cập nhật từ CNBC hoặc Nasdaq'
         elif path == '/api/earnings': note = 'lịch theo ngày'
     except Exception: pass
     fetched = meta.get('fetched') or now
