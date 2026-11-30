@@ -68,8 +68,111 @@ function drawPrice(rows) {
   const styles = getComputedStyle(canvas);
   plot(canvas, [
     {color:styles.getPropertyValue('--desk-accent').trim(), points:points(rows,'model_usd')},
+    {color:'#c9842a', points:points(rows,'model_escort_usd')},
     {color:styles.getPropertyValue('--research-blue').trim(), points:points(rows,'brent')},
   ], {format:v => '$' + Math.round(v)});
+}
+
+function expandWindows(windows) {
+  const rows = [];
+  for (const w of windows || []) {
+    if (!w.start || !w.end || w.assisted_per_day == null) continue;
+    const start = new Date(w.start + 'T00:00:00Z');
+    const end = new Date(w.end + 'T00:00:00Z');
+    for (let t = start.getTime(); t <= end.getTime(); t += 86400000) {
+      const d = new Date(t).toISOString().slice(0, 10);
+      rows.push({date:d, assisted_per_day:w.assisted_per_day});
+    }
+  }
+  return rows;
+}
+
+function expandBarrels(reports, until) {
+  const rows = [];
+  for (const r of reports || []) {
+    if (r.mbpd == null || !r.start) continue;
+    const start = new Date(r.start + 'T00:00:00Z');
+    const end = new Date((r.end || until || r.start) + 'T00:00:00Z');
+    for (let t = start.getTime(); t <= end.getTime(); t += 86400000) {
+      const d = new Date(t).toISOString().slice(0, 10);
+      rows.push({date:d, escorted_mbpd:r.mbpd});
+    }
+  }
+  return rows;
+}
+
+function kindLabel(kind) {
+  if (kind === 'reported') return 'số công bố';
+  if (kind === 'carried') return 'mang số gần nhất';
+  if (kind === 'estimate') return 'ước tính';
+  return kind || '';
+}
+
+function renderEscort(data) {
+  const esc = data.escort || {};
+  const latest = esc.latest || {};
+  const eq = data.equilibrium || {};
+  text('hz-escort-headline', esc.headline_vi || '');
+  const kind = latest.escorted_kind;
+  text('hz-escort-status',
+    (esc.asof ? 'Số liệu hộ tống đến ' + localTime(esc.asof) + ' · ' : '') +
+    (kind ? ('Thùng/ngày: ' + kindLabel(kind) + '. ') : '') +
+    (latest.assisted_kind === 'reported' ? 'Số lượt tàu: công bố JMIC/US NCAGS.' : ''));
+  const mbpd = latest.escorted_mbpd;
+  text('hz-escort-bpd', mbpd == null ? '—' : (fmtN(mbpd, 2) + ' mb/d'));
+  const barrels = latest.escorted_barrels_per_day;
+  text('hz-escort-bpd-sub',
+    (barrels == null ? '' : (vi0.format(barrels) + ' thùng/ngày · ')) +
+    kindLabel(kind));
+  const ships = latest.assisted_per_day;
+  const win = latest.assisted_window || {};
+  text('hz-escort-ships', ships == null ? '—' : fmtN(ships, 0));
+  text('hz-escort-ships-sub',
+    win.start ? (localTime(win.start) + '–' + localTime(win.end) +
+      (win.total ? (', tổng ' + vi0.format(win.total) + ' lượt') : '') +
+      (win.update ? (', JMIC ' + win.update) : '')) : 'Chưa có kỳ công bố');
+  text('hz-escort-base', fmtN(latest.baseline_vessels_per_day_2025, 0));
+  const active = (esc.operations || []).find(o => o.status === 'active');
+  text('hz-escort-op', esc.status === 'active' ? 'Đang hoạt động' : 'Không có hoạt động hộ tống đang công bố');
+  text('hz-escort-op-sub', active ? active.name : '');
+  text('hz-escort-method', esc.method || '');
+
+  const ops = byId('hz-escort-ops');
+  if (ops) {
+    ops.innerHTML = (esc.operations || []).map(o => {
+      const st = o.status === 'active' ? 'Đang hoạt động' :
+        o.status === 'ended' ? 'Đã ngưng' :
+        o.status === 'monitoring' ? 'Giám sát' :
+        o.status === 'red_sea_thin' ? 'Biển Đỏ, lực lượng mỏng' : o.status;
+      return `<li><strong>${o.name}</strong> · ${st}. <span>${o.area || ''}. ${o.note || ''}</span></li>`;
+    }).join('');
+  }
+  const src = byId('hz-escort-sources');
+  if (src) {
+    src.innerHTML = '<p class="research-details">Nguồn (kèm ngày):</p><ul>' +
+      (esc.sources || []).map(s =>
+        `<li><a href="${s.url}" target="_blank" rel="noopener">${s.name}</a>${s.date ? ' · ' + localTime(s.date) : ''}. ${s.note || ''}</li>`
+      ).join('') + '</ul>';
+  }
+
+  const barrelRows = expandBarrels(esc.barrel_reports, esc.asof);
+  const shipRows = expandWindows(esc.transit_windows);
+  const barrelCanvas = byId('hz-escort-barrel-chart');
+  if (barrelCanvas) {
+    const styles = getComputedStyle(barrelCanvas);
+    plot(barrelCanvas, [
+      {color:styles.getPropertyValue('--desk-accent').trim(), points:points(barrelRows,'escorted_mbpd')},
+    ], {min:0, format:v => v.toFixed(1)});
+  }
+  const shipCanvas = byId('hz-escort-ship-chart');
+  if (shipCanvas && shipRows.length) {
+    const styles = getComputedStyle(shipCanvas);
+    const baseline = latest.baseline_vessels_per_day_2025;
+    plot(shipCanvas, [
+      {color:styles.getPropertyValue('--desk-accent').trim(), points:points(shipRows,'assisted_per_day')},
+      constantSeries(shipRows, baseline, styles.getPropertyValue('--desk-muted').trim()),
+    ], {min:0, format:v => Math.round(v)});
+  }
 }
 
 function fillTable(rows) {
@@ -86,8 +189,10 @@ function fillTable(rows) {
     <td>${fmtN(r.n_roro,0)}</td>
     <td>${r.ais_barrels == null ? '—' : vi0.format(r.ais_barrels)}</td>
     <td>${fmtN(r.eia_scaled_mbpd,2)}</td>
+    <td>${fmtN(r.escorted_mbpd,2)}${r.escorted_kind === 'carried' ? ' *' : ''}</td>
     <td>${fmtUsd(r.brent)}</td>
     <td>${fmtUsd(r.model_usd)}</td>
+    <td>${fmtUsd(r.model_escort_usd)}</td>
   </tr>`).join('');
 }
 
@@ -144,27 +249,49 @@ function render(data) {
     ' mb/d AIS (' + localTime(avg.baseline_ais && avg.baseline_ais.start) +
     '–' + localTime(avg.baseline_ais && avg.baseline_ais.end) + ')');
 
-  text('hz-official-price', fmtUsd(official.model_usd));
+  const officialNo = official.without_escort || official;
+  const officialYes = official.with_escort || {};
+  const dailyNo = daily.without_escort || daily;
+  const dailyYes = daily.with_escort || {};
+
+  text('hz-official-price', fmtUsd(officialNo.model_usd));
   text('hz-official-brent', 'Brent thực tế ' + fmtUsd(official.brent_usd) +
     (official.brent_date ? ' (' + localTime(official.brent_date) + ')' : ''));
   text('hz-official-gap', official.gap_usd == null ? '' :
     'Chênh mô hình − Brent: ' + fmtUsd(official.gap_usd));
   text('hz-official-detail', 'EIA ' + (official.period || '') +
-    ': ' + fmtN(official.Q_t_mbpd,1) + ' triệu thùng/ngày, Δ = ' +
-    fmtN(official.delta_mbpd,1) + ' so với ' + fmtN(inputs.Q_base_mbpd,1) +
+    ': Q_t = ' + fmtN(official.Q_t_mbpd,1) + ' mb/d, Δ = ' +
+    fmtN(officialNo.delta_mbpd,1) + ' so với ' + fmtN(inputs.Q_base_mbpd,1) +
     ' (EIA 4Q25). ' + (official.note || ''));
+  text('hz-official-escort-price', fmtUsd(officialYes.model_usd));
+  text('hz-official-escort-kind', kindLabel(officialYes.kind));
+  text('hz-official-escort-sub', officialYes.model_usd == null ? '' :
+    ('Δ_eff = ' + fmtN(officialYes.delta_eff_mbpd,1) +
+     ' · Q hộ tống = ' + fmtN(officialYes.Q_escort_mbpd,1) + ' mb/d'));
+  text('hz-official-escort-detail', [officialYes.period_note, official.period_mismatch_note].filter(Boolean).join(' '));
 
-  text('hz-daily-price', fmtUsd(daily.model_usd));
+  text('hz-daily-price', fmtUsd(dailyNo.model_usd));
   text('hz-daily-brent', 'Brent cùng kỳ ' + fmtUsd(daily.brent_usd) +
     (daily.brent_date ? ' (' + localTime(daily.brent_date) + ')' : ''));
   text('hz-daily-detail', 'Ngày ' + localTime(daily.date) +
     ': Q_t hiệu chỉnh = ' + fmtN(daily.Q_t_mbpd,2) + ' mb/d, Δ = ' +
-    fmtN(daily.delta_mbpd,2) + '. ' + (daily.note || ''));
+    fmtN(dailyNo.delta_mbpd,2) + '. ' + (daily.note || ''));
+  text('hz-daily-escort-price', fmtUsd(dailyYes.model_usd));
+  text('hz-daily-escort-kind', kindLabel(dailyYes.kind) || 'ước lượng');
+  text('hz-daily-escort-brent', 'Brent cùng kỳ ' + fmtUsd(daily.brent_usd) +
+    (daily.brent_date ? ' (' + localTime(daily.brent_date) + ')' : ''));
+  text('hz-daily-escort-detail',
+    'Q hộ tống = ' + fmtN(dailyYes.Q_escort_mbpd,2) + ' mb/d, Δ_eff = ' +
+    fmtN(dailyYes.delta_eff_mbpd,2) +
+    (dailyYes.gap_usd == null ? '' : ('. Chênh mô hình − Brent: ' + fmtUsd(dailyYes.gap_usd))) +
+    '. ' + (dailyYes.note || ''));
 
   text('hz-formula-text', eq.formula || '');
   text('hz-input-p0', fmtUsd(inputs.P0_usd));
   text('hz-input-qbase', fmtN(inputs.Q_base_mbpd,1) + ' mb/d');
   text('hz-input-qworld', fmtN(inputs.Q_world_mbpd,1) + ' mb/d');
+  text('hz-input-qescort', fmtN((dailyYes.Q_escort_mbpd != null ? dailyYes.Q_escort_mbpd : (data.escort && data.escort.latest || {}).escorted_mbpd), 2) + ' mb/d');
+  text('hz-input-qescort-sub', kindLabel(dailyYes.kind || (data.escort && data.escort.latest || {}).escorted_kind));
   text('hz-input-eps', 'ε_s = ' + inputs.epsilon_supply + ', ε_d = ' + inputs.epsilon_demand);
 
   const jwc = (data.freight_insurance || {}).jwc || {};
@@ -193,6 +320,7 @@ function render(data) {
   drawTransits(shown);
   drawFlows(shown, inputs.Q_base_mbpd);
   drawPrice(shown);
+  renderEscort(data);
 }
 
 let last = null;

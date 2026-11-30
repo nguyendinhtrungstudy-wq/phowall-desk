@@ -9,7 +9,7 @@
 </head>
 <body class="desk-interior">
 <main id="main-content" class="research-layout">
-  <header class="research-heading"><div><h1>Dầu &amp; Hormuz</h1><p>Số lượt tàu qua eo biển theo ngày, ước tính thùng dầu, phí bảo hiểm và cước (khi có nguồn miễn phí), và giá Brent cân bằng theo mô hình công khai.</p></div><a class="quiet-link" href="/research.html">Bàn phân tích thị trường</a></header>
+  <header class="research-heading"><div><h1>Dầu &amp; Hormuz</h1><p>Số lượt tàu qua eo biển theo ngày, ước tính thùng dầu, số thùng được hải quân Mỹ hộ tống, phí bảo hiểm và cước (khi có nguồn miễn phí), và giá Brent cân bằng theo mô hình công khai — có và không tính hộ tống.</p></div><a class="quiet-link" href="/research.html">Bàn phân tích thị trường</a></header>
   <div class="research-grid">
     <section class="research-card full oil-atlas">
       <div class="oil-head"><div><p class="oil-kicker">VỊNH BA TƯ</p><h2>Bản đồ vận chuyển dầu</h2></div><a href="#hormuz-daily" class="quiet-link">Số liệu ngày và giá cân bằng ↓</a></div>
@@ -56,12 +56,40 @@
           <thead>
             <tr>
               <th>Ngày (UTC)</th><th>Tổng tàu</th><th>Tàu dầu</th><th>Container</th><th>Hàng rời</th><th>Tổng hợp</th><th>Ro-Ro</th>
-              <th>Thùng AIS</th><th>mb/d hiệu chỉnh</th><th>Brent</th><th>Giá mô hình</th>
+              <th>Thùng AIS</th><th>mb/d hiệu chỉnh</th><th>Hộ tống mb/d</th><th>Brent</th><th>Mô hình (không hộ tống)</th><th>Mô hình (có hộ tống)</th>
             </tr>
           </thead>
           <tbody id="hz-day-body"></tbody>
         </table>
       </div>
+      <p class="research-details">Dấu * ở cột hộ tống nghĩa là đang mang số tuần hoặc giai đoạn gần nhất, không phải số liệu ngày mới. Cột “có hộ tống” là giá mô hình, không phải giá giao dịch.</p>
+    </section>
+
+    <section class="research-card full" id="hormuz-escort" aria-labelledby="hz-escort-heading">
+      <p class="oil-kicker">HỘ TỐNG TÀU DẦU</p>
+      <h2 id="hz-escort-heading">Hải quân Mỹ hộ tống bao nhiêu thùng mỗi ngày?</h2>
+      <p id="hz-escort-status" class="research-status" role="status"></p>
+      <p id="hz-escort-headline"></p>
+      <div class="research-kpis">
+        <div class="research-kpi"><span>Thùng được hộ tống / ngày</span><b id="hz-escort-bpd">—</b><small id="hz-escort-bpd-sub"></small></div>
+        <div class="research-kpi"><span>Lượt tàu được Mỹ hỗ trợ / ngày</span><b id="hz-escort-ships">—</b><small id="hz-escort-ships-sub"></small></div>
+        <div class="research-kpi"><span>Mốc 2025</span><b id="hz-escort-base">—</b><small>trung bình lượt tàu/ngày qua eo (JMIC)</small></div>
+        <div class="research-kpi"><span>Trạng thái hoạt động</span><b id="hz-escort-op">—</b><small id="hz-escort-op-sub"></small></div>
+      </div>
+      <h3>Sản lượng được hộ tống theo thời gian</h3>
+      <div class="hz-legend">
+        <span class="hz-key">Số công bố hoặc mang sang (triệu thùng/ngày)</span>
+      </div>
+      <canvas id="hz-escort-barrel-chart" aria-label="Biểu đồ số thùng dầu được hộ tống mỗi ngày" role="img"></canvas>
+      <h3>Lượt tàu được Mỹ hỗ trợ (US NCAGS / JMIC)</h3>
+      <div class="hz-legend">
+        <span class="hz-key">Lượt/ngày trong từng kỳ công bố</span>
+        <span class="hz-key muted">Mốc 2025</span>
+      </div>
+      <canvas id="hz-escort-ship-chart" aria-label="Biểu đồ lượt tàu được Mỹ hỗ trợ qua Hormuz" role="img"></canvas>
+      <p class="research-details" id="hz-escort-method"></p>
+      <ul class="hz-ops" id="hz-escort-ops"></ul>
+      <div class="hz-sources" id="hz-escort-sources"></div>
     </section>
 
     <section class="research-card" aria-labelledby="hz-cost-heading">
@@ -83,23 +111,51 @@
     <section class="research-card oil-model" id="hz-equilibrium" aria-labelledby="hz-eq-heading">
       <p class="oil-kicker">MÔ HÌNH NGÀY</p>
       <h2 id="hz-eq-heading">Giá Brent cân bằng (ước lượng)</h2>
-      <p><span class="hz-badge model">ước lượng mô hình</span> Không phải giá giao dịch.</p>
-      <div class="oil-price"><strong id="hz-official-price">—</strong><span>USD/thùng · theo lưu lượng quý EIA</span></div>
-      <p class="research-details" id="hz-official-brent"></p>
-      <p class="research-details" id="hz-official-gap"></p>
-      <p class="research-details" id="hz-official-detail"></p>
-      <div class="hz-compare"><span>Theo chuỗi ngày AIS đã hiệu chỉnh:</span><b id="hz-daily-price">—</b></div>
-      <p class="research-details" id="hz-daily-brent"></p>
-      <p class="research-details" id="hz-daily-detail"></p>
+      <p><span class="hz-badge model">ước lượng mô hình</span> Không phải giá giao dịch. Mỗi ngày trang tính lại hai mức giá và lưu lịch sử.</p>
+      <h3>Theo chuỗi ngày (AIS đã hiệu chỉnh)</h3>
+      <div class="hz-pair">
+        <div class="hz-price-box">
+          <span>Không tính hộ tống</span>
+          <b id="hz-daily-price">—</b>
+          <small id="hz-daily-brent"></small>
+          <p class="research-details" id="hz-daily-detail"></p>
+        </div>
+        <div class="hz-price-box">
+          <span>Có tính hộ tống <span class="hz-badge model" id="hz-daily-escort-kind">ước lượng</span></span>
+          <b id="hz-daily-escort-price">—</b>
+          <small id="hz-daily-escort-brent"></small>
+          <p class="research-details" id="hz-daily-escort-detail"></p>
+        </div>
+      </div>
+      <h3>Theo lưu lượng quý EIA</h3>
+      <div class="hz-pair">
+        <div class="hz-price-box">
+          <span>Không tính hộ tống</span>
+          <b id="hz-official-price">—</b>
+          <small id="hz-official-brent"></small>
+          <p class="research-details" id="hz-official-gap"></p>
+          <p class="research-details" id="hz-official-detail"></p>
+        </div>
+        <div class="hz-price-box">
+          <span>Có tính hộ tống <span class="hz-badge" id="hz-official-escort-kind"></span></span>
+          <b id="hz-official-escort-price">—</b>
+          <small id="hz-official-escort-sub"></small>
+          <p class="research-details" id="hz-official-escort-detail"></p>
+        </div>
+      </div>
       <p class="hz-formula" id="hz-formula-text"></p>
       <div class="research-kpis">
         <div class="research-kpi"><span>P₀ Brent trước khủng hoảng</span><b id="hz-input-p0">—</b><small>FRED DCOILBRENTEU</small></div>
         <div class="research-kpi"><span>Q_base Hormuz</span><b id="hz-input-qbase">—</b><small>EIA 4Q25</small></div>
         <div class="research-kpi"><span>Q_world</span><b id="hz-input-qworld">—</b><small>EIA cung toàn cầu 3Q26</small></div>
-        <div class="research-kpi"><span>Độ co giãn (giả định)</span><b id="hz-input-eps">—</b><small>không phải số đo cùng ngày</small></div>
+        <div class="research-kpi"><span>Q hộ tống (ngày)</span><b id="hz-input-qescort">—</b><small id="hz-input-qescort-sub">số công bố hoặc mang sang</small></div>
       </div>
-      <canvas id="hz-price-chart" aria-label="Biểu đồ giá mô hình và Brent thực tế" role="img"></canvas>
-      <div class="hz-legend"><span class="hz-key">Giá mô hình (ngày)</span><span class="hz-key blue">Brent thực tế</span></div>
+      <canvas id="hz-price-chart" aria-label="Biểu đồ giá mô hình có và không hộ tống so với Brent thực tế" role="img"></canvas>
+      <div class="hz-legend">
+        <span class="hz-key">Mô hình không hộ tống</span>
+        <span class="hz-key amber">Mô hình có hộ tống</span>
+        <span class="hz-key blue">Brent thực tế</span>
+      </div>
     </section>
 
     <section class="research-card" aria-labelledby="route-heading">

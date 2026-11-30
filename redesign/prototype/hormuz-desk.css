@@ -16,3 +16,20 @@
   .hz-two{grid-template-columns:1fr}
   #hormuz-daily canvas,.hz-two canvas{height:210px}
 }
+
+.hz-pair{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:8px 0 16px}
+.hz-price-box{background:var(--desk-subtle);border:1px solid var(--desk-line);border-radius:10px;padding:12px 14px}
+.hz-price-box > span{display:block;color:var(--desk-muted);font-size:.85rem;margin-bottom:4px}
+.hz-price-box > b{display:block;font-size:1.45rem;font-variant-numeric:tabular-nums;margin:0 0 6px}
+.hz-price-box > small{display:block;color:var(--desk-muted)}
+.hz-ops{margin:10px 0 12px;padding-left:18px}
+.hz-ops li{margin:0 0 8px}
+.hz-ops span{color:var(--desk-muted)}
+.hz-sources ul{margin:6px 0 0;padding-left:18px}
+.hz-sources li{margin:0 0 6px}
+#hormuz-escort{scroll-margin-top:80px}
+#hormuz-escort canvas,#hz-equilibrium canvas{width:100%;height:240px}
+@media(max-width:760px){
+  .hz-pair{grid-template-columns:1fr}
+  #hormuz-escort canvas{height:210px}
+}
