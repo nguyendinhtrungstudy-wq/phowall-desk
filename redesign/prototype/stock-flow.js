@@ -43,12 +43,16 @@ async function loadSessionFallback() {
     for (const s of symbols) {
       const it=q[s]||q[s.toUpperCase()];
       if (!it) continue;
-      const ch=Number(it.change);
       const last=Number(it.last);
-      const vol=volNum(it.volume);
+      const prev=Number(it.prevClose);
+      let ch=Number(it.change);
+      if (!Number.isFinite(ch) && Number.isFinite(last) && Number.isFinite(prev)) ch=last-prev;
+      if (!Number.isFinite(ch) && Number.isFinite(it.changePct) && Number.isFinite(last)) ch=last*(Number(it.changePct)/100);
+      const vol=volNum(it.volume)||volNum(it.avgVol10d);
       if (!Number.isFinite(ch) || !Number.isFinite(last)) continue;
       const net=ch*vol;
-      const t=Date.parse(String(it.time||'').replace(/-/g,'/')) || Date.now();
+      const rawTime=it.time||it.ext&&it.ext.time||'';
+      const t=Date.parse(String(rawTime).replace(/-/g,'/')) || Date.now();
       asOf=it.time||asOf;
       rows.push({symbol:s, net, buy:net>0?net:0, sell:net<0?-net:0, neutral:0, count:Math.max(1,Math.round(vol||1)), series:[{at:t-3600000,value:0},{at:t,value:net}], asOf:it.time});
     }
@@ -154,7 +158,7 @@ function render() {
   const state=byId('flow-state');
   const dateLabel=fallback&&fallback.asOf?fallback.asOf:'phiên gần nhất';
   const message = fallbackMode?'Ngoài phiên chính tại Mỹ. Đang hiện ước tính phiên '+dateLabel+' theo biến động giá × khối lượng (CNBC). Bảng giao dịch từng lệnh chạy khi phiên mở.'
-    :!open?'Ngoài phiên chính tại Mỹ. Đang tải dữ liệu phiên gần nhất…'
+    :!open?'Ngoài phiên chính tại Mỹ. Đang lấy ước tính phiên gần nhất từ CNBC…'
     :!connected?'Đang chờ kết nối nguồn.'
     :!last?'Đã kết nối. Đang chờ giao dịch mới.'
     :now-last>120000?'Đang chờ nhịp giao dịch mới.'
@@ -171,7 +175,7 @@ function render() {
     const focused = list.contains(document.activeElement) && document.activeElement.dataset.stock;
     list.innerHTML=rows.length ? rows.map(r=>
       '<button type="button" class="flow-row" data-stock="'+r.symbol+'" aria-pressed="'+(r.symbol===selected)+'"><strong>'+r.symbol+'</strong><span class="flow-track"><i class="flow-bar'+(r.net<0?' sell':'')+'" style="--flow:'+Math.abs(r.net)/max*50+'%"></i></span><strong>'+delta(r.net)+'</strong></button>').join('') :
-      '<p>'+(open?'Chưa có số liệu trong cửa sổ đã chọn.':'Chưa có dữ liệu phiên gần nhất. Bấm Theo dõi để thử lại, hoặc đợi phiên chính mở.')+'</p>';
+      '<p>'+(open?'Chưa có số liệu trong cửa sổ đã chọn.':'Chưa lấy được ước tính phiên gần nhất từ CNBC. Bấm Theo dõi để thử lại; bảng giao dịch từng lệnh chạy khi phiên chính mở.')+'</p>';
     if (focused) Array.from(list.querySelectorAll('[data-stock]')).find(button=>button.dataset.stock===focused)?.focus({preventScroll:true});
   }
   const row=rows.find(r=>r.symbol===selected);
