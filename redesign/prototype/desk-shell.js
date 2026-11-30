@@ -24,7 +24,7 @@
     {title: 'Tin tức', links: [['Tin tức Mỹ','/news.html'], ['Tin nóng','/squawk.html']]},
     {title: 'Thị trường', links: [['Bàn phân tích thị trường','/research.html'], ['Tổng quan thị trường','/market.html'], ['Watchlist & Vị thế','/watchlist.html'], ['Bản đồ nhiệt','/heatmap.html'], ['Dòng tiền cổ phiếu','/stock-flow.html'], ['Bộ lọc cổ phiếu','/screener.html'], ['Đa biểu đồ','/charts.html'], ['Market Internal','/internals.html'], ['Liquidity Gauge','/liquidity.html']]},
     {title: 'Lịch', links: [['Lịch kinh tế','/calendar.html'], ['Lịch báo cáo tài chính','/er.html'], ['Phân tích ER','/er-analysis.html']]},
-    {title: 'Nghiên cứu', links: [['Options Flow','/options-live.html'], ['GEX & Dynamic Hedging','/gex.html'], ['Dầu & Hormuz','/energy.html'], ['Bộ quét quyền chọn Nasdaq','/flow.html'], ['Dòng Tiền Cá Mập (13F)','/13f.html'], ['Giao dịch Quốc hội','/congress.html'], ['RRG – Vòng Quay Ngành','/rrg.html'], ['Dữ liệu tài chính 20 năm','/financials.html']]}
+    {title: 'Nghiên cứu', links: [['Options Flow','/flow.html'], ['GEX & Dynamic Hedging','/gex.html'], ['Dầu & Hormuz','/energy.html'], ['Băng giao dịch OPRA (tùy chọn)','/options-live.html'], ['Dòng Tiền Cá Mập (13F)','/13f.html'], ['Giao dịch Quốc hội','/congress.html'], ['RRG – Vòng Quay Ngành','/rrg.html'], ['Dữ liệu tài chính 20 năm','/financials.html']]}
   ];
   const defaultWatch = ['NVDA','AAPL','MSFT','GOOGL','AMZN','META','TSLA','AVGO','MU','AMD'];
   const stockLink = (symbol) => '/stock.html?symbol=' + encodeURIComponent(symbol);
@@ -95,8 +95,6 @@
     `);
     document.body.insertAdjacentHTML('beforeend', `<footer class="desk-footer"><div class="desk-wrap">
       <div class="footer-top">${brand}<div class="footer-links">${navLink(['Tin tức Mỹ','/news.html'])}${navLink(['Lịch kinh tế','/calendar.html'])}${navLink(['Watchlist','/watchlist.html'])}${navLink(['Nguồn dữ liệu','/data-sources.html'])}</div><span class="footer-byline">ElevateGears</span></div>
-      <p>Nguồn dữ liệu gồm CNBC, TradingView, MarketWatch, Seeking Alpha, Google News, Nasdaq, SEC EDGAR và House Clerk. Dữ liệu có thể trễ và chỉ mang tính tham khảo.</p>
-      <p>Ảnh minh họa NYSE do <a href="https://commons.wikimedia.org/wiki/File:NYSE_on_Broad_Street_(1).jpg">AviaWiki</a> chụp. Ảnh đã cắt và chỉnh màu theo <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p>
     </div></footer>`);
     document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
     setTheme(get('pw.theme','light'));

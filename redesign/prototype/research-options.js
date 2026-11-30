@@ -107,7 +107,8 @@ async function checkProvider() {
   try {
     const {data} = await readJson('/api/research/options/status');
     available = data.configured;
-    status('options-status',available ? 'ready' : 'error',available ? 'Massive / OPRA · thêm mã để kết nối.' : 'Chưa kết nối tài khoản Massive có quyền OPRA.');
+    if (available) status('options-status','ready','Massive / OPRA · thêm mã hợp đồng để kết nối luồng.');
+    else status('options-status','ready','Băng giao dịch từng lệnh cần nguồn OPRA trả phí (Massive). Đây là tính năng tùy chọn — mở tab Bộ quét chuỗi Nasdaq để xem hoạt động quyền chọn miễn phí, không cần tài khoản.');
   } catch (error) { status('options-status','error',error.message); }
   showContracts();
 }
