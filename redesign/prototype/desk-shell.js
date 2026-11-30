@@ -23,7 +23,7 @@
     {title: 'Tin tức', links: [['Tin tức Mỹ','/news.html'], ['Tin nóng','/squawk.html']]},
     {title: 'Thị trường', links: [['Bàn phân tích thị trường','/research.html'], ['Tổng quan thị trường','/market.html'], ['Watchlist & Vị thế','/watchlist.html'], ['Bản đồ nhiệt','/heatmap.html'], ['Dòng tiền cổ phiếu','/stock-flow.html'], ['Bộ lọc cổ phiếu','/screener.html'], ['Đa biểu đồ','/charts.html'], ['Market Internal','/internals.html'], ['Liquidity Gauge','/liquidity.html']]},
     {title: 'Lịch', links: [['Lịch kinh tế','/calendar.html'], ['Lịch báo cáo tài chính','/er.html'], ['Phân tích ER','/er-analysis.html']]},
-    {title: 'Nghiên cứu', links: [['Options Flow','/flow.html'], ['GEX & Dynamic Hedging','/gex.html'], ['Dầu & Hormuz','/energy.html'], ['Băng giao dịch OPRA (tùy chọn)','/options-live.html'], ['Dòng Tiền Cá Mập (13F)','/13f.html'], ['Giao dịch Quốc hội','/congress.html'], ['RRG – Vòng Quay Ngành','/rrg.html'], ['Dữ liệu tài chính 20 năm','/financials.html']]}
+    {title: 'Nghiên cứu', links: [['Options Flow','/flow.html'], ['GEX & Dynamic Hedging','/gex.html'], ['Dầu & Hormuz','/energy.html'], ['Dòng Tiền Cá Mập (13F)','/13f.html'], ['Giao dịch Quốc hội','/congress.html'], ['RRG – Vòng Quay Ngành','/rrg.html'], ['Dữ liệu tài chính 20 năm','/financials.html']]}
   ];
   const defaultWatch = ['NVDA','AAPL','MSFT','GOOGL','AMZN','META','TSLA','AVGO','MU','AMD'];
   const stockLink = (symbol) => '/stock.html?symbol=' + encodeURIComponent(symbol);

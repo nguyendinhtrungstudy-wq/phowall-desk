@@ -1,46 +1,15 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="vi">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-
-<title>Options Flow · Phố Wall Desk</title>
-<link rel="icon" href="/assets/elevategears-avatar.webp" type="image/webp"><link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/research.css">
-<script src="/desk-shell.js"></script><script type="module" src="/research-options.js"></script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="0; url=/flow.html">
+<link rel="canonical" href="/flow.html">
+<link rel="icon" href="/assets/elevategears-avatar.webp" type="image/webp">
+<title>Options Flow – Phố Wall Desk</title>
+<script>location.replace('/flow.html');</script>
 </head>
-<body class="desk-interior">
-<main id="main-content" class="research-layout">
-  <header class="research-heading"><div><h1>Băng giao dịch OPRA</h1><p>Luồng lệnh quyền chọn từng giao dịch từ OPRA. Đây là tính năng <strong>tùy chọn, trả phí</strong> (Massive/Polygon). Bộ quét chuỗi Nasdaq/Yahoo miễn phí nằm ở tab bên cạnh, không cần tài khoản.</p></div><a class="quiet-link" href="/research.html">Bàn phân tích thị trường</a></header>
-  <nav class="research-nav" aria-label="Phân tích quyền chọn">
-    <a href="/flow.html">Bộ quét chuỗi Nasdaq</a><a href="/gex.html">Gamma Exposure</a><a href="/options-live.html" aria-current="page">Băng giao dịch OPRA <small>(tùy chọn, trả phí)</small></a>
-  </nav>
-  <section class="research-card" aria-labelledby="contracts-heading">
-    <h2 id="contracts-heading">Hợp đồng theo dõi</h2>
-    <form class="research-controls" id="contracts-form">
-      <label>Mã hợp đồng<input id="contract-input" placeholder="O:SPYYYMMDDC00650000" maxlength="24" required spellcheck="false" autocomplete="off"></label>
-      <button type="submit" class="desk-btn">Thêm mã</button>
-    </form>
-    <ul id="contracts" class="contract-list" aria-label="Danh sách hợp đồng"></ul>
-    <div class="research-controls"><button class="desk-btn primary-action" id="connect-options" type="button" disabled>Kết nối luồng giao dịch</button><button class="desk-btn" id="stop-options" type="button" disabled>Ngắt kết nối</button></div>
-    <p id="options-status" class="research-status" role="status">Đang kiểm tra nguồn dữ liệu…</p>
-    <p id="contract-status" class="research-status" role="status" hidden></p>
-  </section>
-  <section class="research-card" aria-labelledby="tape-heading">
-    <h2 id="tape-heading">Giao dịch nhận trong phiên kết nối</h2>
-    <div class="research-kpis">
-      <div class="research-kpi"><span>Số giao dịch nhận</span><b id="trades-count">0</b></div>
-      <div class="research-kpi"><span>Giá trị giao dịch Call</span><b id="call-value">—</b></div>
-      <div class="research-kpi"><span>Giá trị giao dịch Put</span><b id="put-value">—</b></div>
-    </div>
-    <div class="research-controls">
-      <label>Loại hợp đồng<select id="options-kind"><option value="">Tất cả</option><option value="C">Call</option><option value="P">Put</option></select></label>
-      <label>Giá trị tối thiểu<select id="options-min"><option value="0">Mọi giao dịch</option><option value="100000">$100K</option><option value="500000">$500K</option><option value="1000000">$1M</option></select></label>
-    </div>
-    <div class="research-tbl-wrap"><table class="research-tbl">
-      <thead><tr><th scope="col">Giờ Việt Nam</th><th scope="col">Hợp đồng</th><th scope="col">Loại</th><th scope="col">Giá USD</th><th scope="col">Số hợp đồng</th><th scope="col">Giá trị USD</th></tr></thead>
-      <tbody id="options-tape"><tr><td colspan="6">Chưa nhận giao dịch từ OPRA.</td></tr></tbody>
-    </table></div>
-    <p class="method-note">Giá trị giao dịch ước tính theo hệ số 100 của hợp đồng chuẩn. Tổng Call và Put phân loại theo hợp đồng, độc lập với phía mua/bán.</p>
-  </section>
-</main>
+<body>
+<p><a href="/flow.html">Chuyển sang bộ quét chuỗi Nasdaq</a></p>
 </body>
 </html>
