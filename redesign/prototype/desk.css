@@ -108,6 +108,21 @@
 .quote-venue[data-live="1"] { color: var(--desk-accent); font-weight: 700; }
 .market-cards { display: grid; grid-template-columns: repeat(5,minmax(0,1fr)); gap: 10px; }
 .market-card { display: grid; gap: 3px; padding: 12px 15px; border: 1px solid var(--desk-line); border-radius: 10px; background: var(--desk-surface); }
+.tape-pair, .pw-tape-pair { display: flex; flex: none; align-items: stretch; border-inline-start: 1px solid var(--desk-line); background: var(--desk-surface); }
+.tape-pair a, .pw-tape-pair a { border-inline-start: 0; }
+.tape-pair a + a, .pw-tape-pair a + a { border-inline-start: 1px dashed var(--desk-line); }
+.tape-pair .futures-proxy, .pw-tape-pair .proxy-leg { background: color-mix(in srgb, var(--desk-subtle) 70%, transparent); }
+.futures-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; margin-block-start: 10px; }
+.futures-card { display: grid; grid-template-columns: 1fr 1fr; min-width: 0; border: 1px solid var(--desk-line); border-radius: 10px; background: var(--desk-surface); overflow: hidden; }
+.futures-card > a { display: grid; gap: 2px; padding: 12px 12px; min-width: 0; }
+.futures-card > a + a { border-inline-start: 1px dashed var(--desk-line); background: var(--desk-subtle); }
+.futures-card .market-card-label { color: var(--desk-muted); font-size: .78rem; font-weight: 650; }
+.futures-card .market-price { font-size: clamp(1.05rem, 1.7vw, 1.38rem); }
+.futures-card .quote-venue { margin-top: 1px; }
+.pw-page .futures-cards { margin-block-start: 0; }
+.proxy-row td:first-child { padding-inline-start: 1.5em; }
+.proxy-row { background: var(--desk-subtle, color-mix(in srgb, var(--desk-line) 35%, transparent)); }
+.fut-row td:nth-child(2), .proxy-row td:nth-child(2) { font-variant-numeric: tabular-nums; font-weight: 650; }
 .market-card:hover { border-color: var(--desk-accent); }
 .market-card-label { color: var(--desk-muted); font-size: .83rem; font-weight: 650; }
 .market-price { font-size: clamp(1.26rem, 2vw, 1.65rem); font-weight: 720; line-height: 1.18; letter-spacing: -.035em; }
@@ -215,6 +230,14 @@
   .market-cards { display: flex; gap: 7px; padding: 1px 2px 5px; overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--desk-line) transparent; }
   .market-card { min-width: 104px; flex: 1; padding: 9px; }
   .market-price { font-size: 1.27rem; }
+  .tape-pair a, .market-tape .tape-pair a { padding: 8px 8px; gap: 5px; }
+  .futures-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-block-start: 8px; padding: 0; overflow: visible; }
+  .futures-card { min-width: 0; }
+  .futures-card > a { padding: 9px 7px; }
+  .futures-card .market-card-label { font-size: .72rem; line-height: 1.25; }
+  .futures-card .market-price { font-size: .98rem; letter-spacing: -.04em; }
+  .futures-card .quote-venue { white-space: normal; line-height: 1.25; overflow-wrap: anywhere; }
+  .pw-tbl-wrap { overflow-x: auto; }
   .home-columns { grid-template-columns: 1fr; margin-block-start: 19px; gap: 23px; }
   .lead-card { min-height: 305px; border-radius: 11px; }
   .lead-copy { padding: 18px; }

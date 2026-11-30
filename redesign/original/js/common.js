@@ -205,6 +205,77 @@
   PW.quoteMap = async (syms) => PW.api('/api/quotes?symbols=' + encodeURIComponent(syms.join(',')));
   PW.q = (map, s) => { const k = s.startsWith('.') ? s : s.replace('-', '.'); return map[s] || map[k] || map[s.toUpperCase()] || null; };
 
+  /* ---------- ES/NQ/YM/RTY futures shown beside their real-time ETF proxies ---------- */
+  PW.PROXY_ETFS = ['SPY', 'QQQ', 'DIA', 'IWM'];
+  PW.FUTURES_PROXIES = {
+    'FUT:ES': { etf: 'SPY', label: 'ES', name: 'S&P 500' },
+    'FUT:NQ': { etf: 'QQQ', label: 'NQ', name: 'Nasdaq 100' },
+    'FUT:YM': { etf: 'DIA', label: 'YM', name: 'Dow' },
+    'FUT:RTY': { etf: 'IWM', label: 'RTY', name: 'Russell 2000' },
+  };
+  PW.futuresProxyList = () => ['FUT:ES', 'FUT:NQ', 'FUT:YM', 'FUT:RTY'].map((fut) => ({ fut, ...PW.FUTURES_PROXIES[fut] }));
+  PW.futuresProxy = (symbol) => PW.FUTURES_PROXIES[String(symbol || '').toUpperCase()] || null;
+  PW.FUT_DELAY_LABEL = '~10 phút trễ';
+  PW.PROXY_LIVE_LABEL = 'Real-time';
+  PW.PROXY_CLOSED_LABEL = 'ETF đã đóng cửa · futures vẫn giao dịch';
+  PW.PROXY_CLOSED_SHORT = 'ETF đóng cửa';
+  const ETF_HOLIDAYS = new Set([
+    '2025-01-01','2025-01-20','2025-02-17','2025-04-18','2025-05-26','2025-06-19','2025-07-04','2025-09-01','2025-11-27','2025-12-25',
+    '2026-01-01','2026-01-19','2026-02-16','2026-04-03','2026-05-25','2026-06-19','2026-07-03','2026-09-07','2026-11-26','2026-12-25',
+    '2027-01-01','2027-01-18','2027-02-15','2027-03-26','2027-05-31','2027-06-18','2027-07-05','2027-09-06','2027-11-25','2027-12-24',
+  ]);
+  function etParts(now) {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/New_York', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    }).formatToParts(new Date(now));
+    const get = (type) => parts.find((p) => p.type === type)?.value;
+    const weekday = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }[get('weekday')];
+    return { weekday, ymd: get('year') + '-' + get('month') + '-' + get('day'), minutes: Number(get('hour')) * 60 + Number(get('minute')) };
+  }
+  PW.etfHoursOpen = (now = Date.now()) => {
+    const { weekday, ymd, minutes } = etParts(now);
+    return weekday >= 1 && weekday <= 5 && !ETF_HOLIDAYS.has(ymd) && minutes >= 4 * 60 && minutes < 20 * 60;
+  };
+  PW.proxyQuote = (cnbc, tick, now = Date.now()) => {
+    const open = PW.etfHoursOpen(now);
+    const recentTick = tick && Number.isFinite(tick.p) && tick.p > 0 && Number.isFinite(tick.t)
+      && tick.t <= now + 10000 && now - tick.t < 90000 && tick.src && tick.src !== 'rest';
+    const ext = cnbc && cnbc.ext && Number.isFinite(Number(cnbc.ext.last)) ? cnbc.ext : null;
+    const extLive = !!(ext && ext.type && !/PREV/i.test(String(ext.type)));
+    let last, change, changePct, time, source;
+    if (open && recentTick) {
+      const prior = cnbc?.prevClose > 0 ? cnbc.prevClose : tick.pc;
+      return {
+        ...cnbc,
+        last: tick.p,
+        change: prior > 0 ? tick.p - prior : tick.chg,
+        changePct: prior > 0 ? (tick.p / prior - 1) * 100 : tick.pct,
+        time: tick.t, live: true, open: true, source: 'Finnhub IEX',
+        label: PW.PROXY_LIVE_LABEL, shortLabel: PW.PROXY_LIVE_LABEL,
+      };
+    }
+    if (open && extLive) {
+      last = Number(ext.last); change = ext.change; changePct = ext.changePct; time = ext.time; source = 'CNBC';
+    } else if (cnbc && cnbc.last != null) {
+      last = cnbc.last; change = cnbc.change; changePct = cnbc.changePct; time = cnbc.time; source = 'CNBC';
+    }
+    if (open) return { ...cnbc, last, change, changePct, time, live: false, open: true, source: source || 'CNBC', label: PW.PROXY_LIVE_LABEL, shortLabel: PW.PROXY_LIVE_LABEL };
+    return { ...cnbc, last, change, changePct, time, live: false, open: false, source: source || 'CNBC', label: PW.PROXY_CLOSED_LABEL, shortLabel: PW.PROXY_CLOSED_SHORT };
+  };
+  PW.futuresPairHTML = (opts) => {
+    const { fut, etf, futTitle, etfTitle, repeat, compact } = opts;
+    const tab = repeat ? ' tabindex="-1"' : '';
+    const delay = PW.esc(PW.FUT_DELAY_LABEL);
+    return '<span class="' + (compact ? 'tape-pair' : 'futures-card') + '">' +
+      '<a data-quote="' + PW.esc(fut) + '" data-role="fut" href="' + PW.esc('/stock.html?symbol=' + fut) + '"' + tab + '>' +
+        '<b>' + PW.esc(futTitle) + '</b><span class="tape-num market-price"></span><span data-delta></span>' +
+        '<small class="quote-venue" data-venue>' + delay + '</small></a>' +
+      '<a class="futures-proxy" data-quote="' + PW.esc(etf) + '" data-role="proxy" href="' + PW.esc('/stock.html?symbol=' + etf) + '"' + tab + '>' +
+        '<b>' + PW.esc(etfTitle) + '</b><span class="tape-num market-price"></span><span data-delta></span>' +
+        '<small class="quote-venue" data-venue></small></a></span>';
+  };
+
   /* ---------- live prices: Server-Sent Events fed by Finnhub websocket (optional; silent fallback to polling) ---------- */
   PW.live = { es: null, syms: new Set(), last: {}, off: false, on: false, strip: null };
   const SYM_RE = /^[A-Z]{1,5}(\.[A-Z])?$/;
@@ -287,6 +358,7 @@
     }
     if (newest) liveBadge(true,d.session,newest);
   }
+  PW.liveWatch(PW.PROXY_ETFS);
 })();
 
 /* lazily fetch og:image for news items that came without a picture */
@@ -311,8 +383,10 @@ PW.TAPE = [
   { s: '.VIX', l: 'VIX', href: '/stock.html?symbol=.VIX', title: 'Chỉ số biến động VIX · CNBC' },
   { s: 'US10Y', l: 'US 10Y', href: '/stock.html?symbol=US10Y', title: 'Lợi suất trái phiếu Mỹ 10 năm · CNBC', yield: 1 },
   { s: '.DXY', l: 'DXY', href: '/stock.html?symbol=.DXY', title: 'Chỉ số USD · CNBC' },
-  { s: 'FUT:ES', l: 'ES', href: '/stock.html?symbol=FUT:ES', title: 'Hợp đồng tương lai S&P 500 (ES) · CNBC, trễ ~10 phút' },
-  { s: 'FUT:NQ', l: 'NQ', href: '/stock.html?symbol=FUT:NQ', title: 'Hợp đồng tương lai Nasdaq 100 (NQ) · CNBC, trễ ~10 phút' },
+  { s: 'FUT:ES', l: 'ES', href: '/stock.html?symbol=FUT:ES', title: 'Hợp đồng tương lai S&P 500 (ES) · CNBC, ~10 phút trễ' },
+  { s: 'FUT:NQ', l: 'NQ', href: '/stock.html?symbol=FUT:NQ', title: 'Hợp đồng tương lai Nasdaq 100 (NQ) · CNBC, ~10 phút trễ' },
+  { s: 'FUT:YM', l: 'YM', href: '/stock.html?symbol=FUT:YM', title: 'Hợp đồng tương lai Dow (YM) · CNBC, ~10 phút trễ' },
+  { s: 'FUT:RTY', l: 'RTY', href: '/stock.html?symbol=FUT:RTY', title: 'Hợp đồng tương lai Russell 2000 (RTY) · CNBC, ~10 phút trễ' },
   { s: '@CL.1', l: 'Oil', href: '/stock.html?symbol=@CL.1', title: 'Dầu WTI · CNBC' },
   { s: '@GC.1', l: 'Gold', href: '/stock.html?symbol=@GC.1', title: 'Vàng COMEX · CNBC' },
   { s: 'BTC.CM=', l: 'Bitcoin', href: '/stock.html?symbol=BTC.CM=', title: 'Bitcoin/USD · CNBC' },
@@ -334,19 +408,30 @@ PW.mountTape = (el) => {
   el.style.height = '';
   el.title = 'Giá CNBC. Cổ phiếu được phủ thêm Finnhub khi đã gắn key. Futures trễ ~10 phút.';
   const items = PW.TAPE;
-  const liveSyms = items.filter((i) => i.live).map((i) => i.live);
+  const liveSyms = [...new Set([...items.filter((i) => i.live).map((i) => i.live), ...PW.PROXY_ETFS])];
   const qOf = (map, s) => PW.q(map, s) || map[s] || null;
   const fmtPx = (it, q) => {
-    const t = PW.n(q.last, PW.tapeDec(it, q.last));
+    const t = PW.n(q.last, PW.tapeDec(it, q && q.last));
     return it.yield ? t + '%' : t;
   };
-  const tile = (it, q) => {
+  const anchor = (it, q, extraClass, venue) => {
     const live = it.live || '';
-    const lv = live ? ' data-lv="' + live + '" data-lv-any data-pc="' + (q.prevClose ?? '') + '"' : '';
-    return '<a class="pw-tape-item" href="' + it.href + '" data-tape="' + PW.esc(it.s) + '"' + (it.title ? ' title="' + PW.esc(it.title) + '"' : '') + '>' +
+    const lv = live ? ' data-lv="' + live + '" data-lv-any data-pc="' + (q && q.prevClose != null ? q.prevClose : '') + '"' : '';
+    const last = q && q.last != null ? q : { last: null, changePct: null };
+    return '<a class="pw-tape-item' + (extraClass ? ' ' + extraClass : '') + '" href="' + it.href + '" data-tape="' + PW.esc(it.s) + '"' + (it.title ? ' title="' + PW.esc(it.title) + '"' : '') + '>' +
       '<span class="nm">' + PW.esc(it.l) + '</span>' +
-      '<span class="px"' + lv + (live ? ' data-lf="last"' : '') + '>' + fmtPx(it, q) + '</span>' +
-      '<span class="ch ' + PW.cls(q.changePct) + '"' + lv + (live ? ' data-lf="pct"' : '') + '>' + PW.pct(q.changePct) + '</span></a>';
+      '<span class="px"' + lv + (live ? ' data-lf="last"' : '') + '>' + fmtPx(it, last) + '</span>' +
+      '<span class="ch ' + PW.cls(last.changePct) + '"' + lv + (live ? ' data-lf="pct"' : '') + '>' + PW.pct(last.changePct) + '</span>' +
+      (venue ? '<small class="quote-venue">' + PW.esc(venue) + '</small>' : '') + '</a>';
+  };
+  const tile = (it, q, map) => {
+    const proxy = PW.futuresProxy(it.s);
+    if (!proxy) return anchor(it, q);
+    const pq = PW.proxyQuote(qOf(map, proxy.etf));
+    const etfItem = { s: proxy.etf, l: proxy.etf, href: '/stock.html?symbol=' + proxy.etf, title: proxy.etf + ' · ' + pq.label, live: proxy.etf };
+    return '<span class="pw-tape-pair tape-pair">' +
+      anchor({ ...it, title: it.l + ' · ' + PW.FUT_DELAY_LABEL }, q, 'fut-leg', PW.FUT_DELAY_LABEL) +
+      anchor(etfItem, pq, 'proxy-leg', pq.shortLabel || pq.label) + '</span>';
   };
   const paint = (map) => {
     const ready = items.filter((it) => { const q = qOf(map, it.s); return q && q.last != null; });
@@ -372,11 +457,11 @@ PW.mountTape = (el) => {
       });
       return;
     }
-    const seq = '<div class="pw-tape-seq">' + ready.map((it) => tile(it, qOf(map, it.s))).join('') + '</div>';
+    const seq = '<div class="pw-tape-seq">' + ready.map((it) => tile(it, qOf(map, it.s), map)).join('') + '</div>';
     el.innerHTML = '<div class="pw-tape-track" style="animation-duration:' + Math.max(40, ready.length * 4) + 's">' + seq + seq + '</div>';
   };
   const load = async () => {
-    try { paint(await PW.quoteMap(items.map((i) => i.s))); if (liveSyms.length) PW.liveWatch(liveSyms); }
+    try { paint(await PW.quoteMap([...items.map((i) => i.s), ...PW.PROXY_ETFS])); if (liveSyms.length) PW.liveWatch(liveSyms); }
     catch (e) { if (!el.querySelector('.pw-tape-item')) el.innerHTML = '<div class="pw-tape-empty">Không tải được bảng giá</div>'; }
   };
   el.innerHTML = '<div class="pw-tape-empty">Đang tải bảng giá…</div>';
