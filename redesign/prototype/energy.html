@@ -31,24 +31,39 @@
       <p class="research-details" id="hz-assumptions"></p>
 
       <h3>Lượt tàu theo loại</h3>
-      <div class="hz-legend">
-        <span class="hz-key">Tàu chở dầu</span>
-        <span class="hz-key blue">Container</span>
-        <span class="hz-key amber">Hàng rời khô</span>
-        <span class="hz-key muted">Hàng tổng hợp</span>
+      <div class="hz-chart-tools" data-hz-chart="transit">
+        <div class="hz-range" role="group" aria-label="Khoảng thời gian">
+          <button type="button" data-hz-range="30">30N</button>
+          <button type="button" data-hz-range="90" aria-pressed="true">90N</button>
+          <button type="button" data-hz-range="all">Tất cả</button>
+        </div>
       </div>
-      <canvas id="hz-transit-chart" aria-label="Biểu đồ lượt tàu qua Hormuz theo loại" role="img"></canvas>
-      <p class="research-details">Nguồn: IMF PortWatch / UN Global Platform. Ro-Ro có trong bảng. Chủ tàu, cờ và người khai thác từng tàu: <span class="hz-badge">không có nguồn miễn phí</span></p>
+      <div class="hz-legend">
+        <span class="hz-key bar">Tàu chở dầu</span>
+        <span class="hz-key bar blue">Container</span>
+        <span class="hz-key bar amber">Hàng rời khô</span>
+        <span class="hz-key bar muted">Hàng tổng hợp</span>
+        <span class="hz-key bar purple">Ro-Ro</span>
+      </div>
+      <div class="hz-chart-box"><canvas id="hz-transit-chart" aria-label="Biểu đồ cột chồng lượt tàu qua Hormuz theo tuần và theo loại" role="img"></canvas></div>
+      <p class="research-details">Cột chồng là tổng lượt trong từng tuần (Thứ Hai–Chủ Nhật, UTC). Mặc định 90 ngày gần nhất. Nguồn: IMF PortWatch / UN Global Platform. Chủ tàu, cờ và người khai thác từng tàu: <span class="hz-badge">không có nguồn miễn phí</span></p>
 
       <h3>Lưu lượng dầu ước tính</h3>
+      <div class="hz-chart-tools" data-hz-chart="flow">
+        <div class="hz-range" role="group" aria-label="Khoảng thời gian">
+          <button type="button" data-hz-range="30">30N</button>
+          <button type="button" data-hz-range="90" aria-pressed="true">90N</button>
+          <button type="button" data-hz-range="all">Tất cả</button>
+        </div>
+        <label class="hz-toggle"><input type="checkbox" data-hz-daily> Hiện số từng ngày</label>
+      </div>
       <div class="hz-legend">
-        <span class="hz-key">Ngày, đã hiệu chỉnh EIA</span>
-        <span class="hz-key blue">Trung bình 7 ngày</span>
-        <span class="hz-key amber">Trung bình 30 ngày</span>
+        <span class="hz-key">AIS hiệu chỉnh, TB 7 ngày</span>
+        <span class="hz-key green">Thùng được hộ tống</span>
         <span class="hz-key muted">Mốc EIA 4Q25</span>
       </div>
-      <canvas id="hz-flow-chart" aria-label="Biểu đồ lưu lượng dầu qua Hormuz" role="img"></canvas>
-      <p class="research-details">AIS 7 ngày: <span id="hz-avg7-flow">—</span> · AIS 30 ngày: <span id="hz-avg30-flow">—</span> · Mốc AIS trước khủng hoảng: <span id="hz-base-flow">—</span></p>
+      <div class="hz-chart-box"><canvas id="hz-flow-chart" aria-label="Biểu đồ lưu lượng dầu qua Hormuz và sản lượng được hộ tống" role="img"></canvas></div>
+      <p class="research-details">Mặc định chỉ hiện trung bình 7 ngày. Đường hộ tống là số thùng đã công bố hoặc tin đã xác nhận — vẫn nhìn được khi AIS gần 0 vì nhiều tàu tắt định vị. AIS 7 ngày: <span id="hz-avg7-flow">—</span> · AIS 30 ngày: <span id="hz-avg30-flow">—</span> · Mốc AIS trước khủng hoảng: <span id="hz-base-flow">—</span></p>
 
       <h3>Các ngày gần nhất</h3>
       <div class="research-tbl-wrap">
@@ -76,17 +91,40 @@
         <div class="research-kpi"><span>Mốc 2025</span><b id="hz-escort-base">—</b><small>trung bình lượt tàu/ngày qua eo (JMIC)</small></div>
         <div class="research-kpi"><span>Trạng thái hoạt động</span><b id="hz-escort-op">—</b><small id="hz-escort-op-sub"></small></div>
       </div>
-      <h3>Sản lượng được hộ tống theo thời gian</h3>
-      <div class="hz-legend">
-        <span class="hz-key">Số công bố hoặc mang sang (triệu thùng/ngày)</span>
+      <div class="research-kpis" id="hz-news-kpis">
+        <div class="research-kpi"><span>Tin hộ tống mới nhất (ngày)</span><b id="hz-news-daily">—</b><small id="hz-news-daily-sub"></small></div>
+        <div class="research-kpi"><span>Trung bình 7 ngày (tin)</span><b id="hz-news-avg7">—</b><small id="hz-news-avg7-sub"></small></div>
+        <div class="research-kpi"><span>Lần quét tin</span><b id="hz-news-scan">—</b><small id="hz-news-scan-sub">Chu kỳ khoảng 30 phút</small></div>
+        <div class="research-kpi"><span>Nguồn tin đã xác nhận</span><b id="hz-news-source">—</b><small id="hz-news-source-sub"></small></div>
       </div>
-      <canvas id="hz-escort-barrel-chart" aria-label="Biểu đồ số thùng dầu được hộ tống mỗi ngày" role="img"></canvas>
+      <p class="research-details" id="hz-news-note"></p>
+      <div id="hz-news-unconfirmed" class="hz-news-unconfirmed" hidden></div>
+      <h3>Sản lượng được hộ tống theo thời gian</h3>
+      <div class="hz-chart-tools" data-hz-chart="escortBarrels">
+        <div class="hz-range" role="group" aria-label="Khoảng thời gian">
+          <button type="button" data-hz-range="30">30N</button>
+          <button type="button" data-hz-range="90" aria-pressed="true">90N</button>
+          <button type="button" data-hz-range="all">Tất cả</button>
+        </div>
+        <label class="hz-toggle"><input type="checkbox" data-hz-daily> Hiện số từng ngày</label>
+      </div>
+      <div class="hz-legend">
+        <span class="hz-key green">Số công bố, tin đã xác nhận, hoặc mang sang (triệu thùng/ngày)</span>
+      </div>
+      <div class="hz-chart-box"><canvas id="hz-escort-barrel-chart" aria-label="Biểu đồ số thùng dầu được hộ tống mỗi ngày" role="img"></canvas></div>
       <h3>Lượt tàu được Mỹ hỗ trợ (US NCAGS / JMIC)</h3>
+      <div class="hz-chart-tools" data-hz-chart="escortShips">
+        <div class="hz-range" role="group" aria-label="Khoảng thời gian">
+          <button type="button" data-hz-range="30">30N</button>
+          <button type="button" data-hz-range="90" aria-pressed="true">90N</button>
+          <button type="button" data-hz-range="all">Tất cả</button>
+        </div>
+      </div>
       <div class="hz-legend">
         <span class="hz-key">Lượt/ngày trong từng kỳ công bố</span>
         <span class="hz-key muted">Mốc 2025</span>
       </div>
-      <canvas id="hz-escort-ship-chart" aria-label="Biểu đồ lượt tàu được Mỹ hỗ trợ qua Hormuz" role="img"></canvas>
+      <div class="hz-chart-box"><canvas id="hz-escort-ship-chart" aria-label="Biểu đồ lượt tàu được Mỹ hỗ trợ qua Hormuz" role="img"></canvas></div>
       <p class="research-details" id="hz-escort-method"></p>
       <ul class="hz-ops" id="hz-escort-ops"></ul>
       <div class="hz-sources" id="hz-escort-sources"></div>
@@ -150,12 +188,21 @@
         <div class="research-kpi"><span>Q_world</span><b id="hz-input-qworld">—</b><small>EIA cung toàn cầu 3Q26</small></div>
         <div class="research-kpi"><span>Q hộ tống (ngày)</span><b id="hz-input-qescort">—</b><small id="hz-input-qescort-sub">số công bố hoặc mang sang</small></div>
       </div>
-      <canvas id="hz-price-chart" aria-label="Biểu đồ giá mô hình có và không hộ tống so với Brent thực tế" role="img"></canvas>
+      <div class="hz-chart-tools" data-hz-chart="price">
+        <div class="hz-range" role="group" aria-label="Khoảng thời gian">
+          <button type="button" data-hz-range="30">30N</button>
+          <button type="button" data-hz-range="90" aria-pressed="true">90N</button>
+          <button type="button" data-hz-range="all">Tất cả</button>
+        </div>
+        <label class="hz-toggle"><input type="checkbox" data-hz-daily> Hiện số từng ngày</label>
+      </div>
       <div class="hz-legend">
         <span class="hz-key">Mô hình không hộ tống</span>
         <span class="hz-key amber">Mô hình có hộ tống</span>
         <span class="hz-key blue">Brent thực tế</span>
       </div>
+      <div class="hz-chart-box"><canvas id="hz-price-chart" aria-label="Biểu đồ giá mô hình có và không hộ tống so với Brent thực tế" role="img"></canvas></div>
+      <p class="research-details">Mặc định hiện trung bình 7 ngày trong 90 ngày gần nhất. Đưa chuột vào đường để xem số từng ngày.</p>
     </section>
 
     <section class="research-card" aria-labelledby="route-heading">
