@@ -19,7 +19,6 @@
     chart: '<path d="M4 4v16h16M8 15l4-5 3 2 5-6"/>'
   };
   const icon = (name) => '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + paths[name] + '</svg>';
-  const mark = '<svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l5-6 4 3 8-9"/><path d="M15 5h5v5"/></svg>';
   const groups = [
     {title: 'Tin tức', links: [['Tin tức Mỹ','/news.html'], ['Tin nóng','/squawk.html']]},
     {title: 'Thị trường', links: [['Bàn phân tích thị trường','/research.html'], ['Tổng quan thị trường','/market.html'], ['Watchlist & Vị thế','/watchlist.html'], ['Bản đồ nhiệt','/heatmap.html'], ['Dòng tiền cổ phiếu','/stock-flow.html'], ['Bộ lọc cổ phiếu','/screener.html'], ['Đa biểu đồ','/charts.html'], ['Market Internal','/internals.html'], ['Liquidity Gauge','/liquidity.html']]},
@@ -64,7 +63,7 @@
 
   const isCurrent = href => location.pathname === href;
   const navLink = ([title, href]) => '<a href="' + href + '"' + (isCurrent(href) ? ' aria-current="page"' : '') + '>' + esc(title) + '</a>';
-  const brand = '<a class="desk-brand" href="/" aria-label="Phố Wall Desk, trang chủ"><span class="desk-brand-mark">' + mark + '</span><span>Phố Wall Desk</span></a>';
+  const brand = '<a class="desk-brand" href="/" aria-label="ElevateGears · Phố Wall Desk, trang chủ"><img class="desk-brand-mark" src="/assets/elevategears-avatar.webp" alt="" width="192" height="192"><span class="desk-wordmark"><small>ElevateGears</small><span>Phố Wall Desk</span></span></a>';
   function mount() {
     if (document.querySelector('.desk-top')) return;
     const main = document.querySelector('main');
@@ -78,7 +77,7 @@
           ${groups.map(group => `<details class="desk-dropdown"><summary class="${group.links.some(([, href]) => isCurrent(href)) ? 'section-current' : ''}">${group.title} ${icon('chevron-down')}</summary><div>${group.links.map(navLink).join('')}</div></details>`).join('')}
         </nav>
         <div class="desk-actions">
-          <button class="desk-search" type="button" id="desk-search-open">${icon('search')} <span>Tìm kiếm</span><kbd>Ctrl K</kbd></button>
+          <button class="desk-search" type="button" id="desk-search-open">${icon('search')} <span>Tìm kiếm</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>
           <button class="desk-icon-btn" type="button" data-desk-theme aria-label="Chế độ tối"></button>
           <button class="desk-icon-btn desk-menu-open" type="button" id="desk-menu-open" aria-label="Mở menu" aria-controls="desk-mobile-nav" aria-expanded="false">${icon('menu')}</button>
         </div>
@@ -94,7 +93,7 @@
       </dialog>
     `);
     document.body.insertAdjacentHTML('beforeend', `<footer class="desk-footer"><div class="desk-wrap">
-      <div class="footer-top">${brand}<div class="footer-links">${navLink(['Tin tức Mỹ','/news.html'])}${navLink(['Lịch kinh tế','/calendar.html'])}${navLink(['Watchlist','/watchlist.html'])}${navLink(['Nguồn dữ liệu','/data-sources.html'])}</div><span class="footer-byline">ElevateGears</span></div>
+      <div class="footer-top">${brand}<div class="footer-links">${navLink(['Tin tức Mỹ','/news.html'])}${navLink(['Lịch kinh tế','/calendar.html'])}${navLink(['Watchlist','/watchlist.html'])}${navLink(['Nguồn dữ liệu','/data-sources.html'])}</div></div>
     </div></footer>`);
     document.querySelectorAll('[data-icon]').forEach(el => { el.innerHTML = icon(el.dataset.icon); });
     setTheme(get('pw.theme','light'));
@@ -196,7 +195,9 @@
           if (version !== searchVersion) return;
           const symbols = Array.isArray(matches) ? matches.filter(item => item?.symbol).slice(0, 8) : [];
           const combined = [...new Map([...symbols, ...local].map(item => [item.symbol, item])).values()];
+          const focused = results.contains(document.activeElement) ? document.activeElement.closest('a')?.href : null;
           results.innerHTML = resultsHtml(combined.slice(0, 8), links) || '<p class="region-message">Không tìm thấy kết quả.</p>';
+          if (focused) (Array.from(results.querySelectorAll('a')).find(row => row.href === focused) || input).focus({preventScroll:true});
         } catch {
           if (version !== searchVersion) return;
           if (!local.length && !links.length) showStatus(results, 'Không tải được kết quả. Thử lại.');

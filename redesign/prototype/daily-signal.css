@@ -18,3 +18,8 @@
 .daily-lenses small{color:var(--desk-muted)}
 #daily-summary{margin:0}
 @media(max-width:800px){.daily-lenses{grid-template-columns:1fr}.daily-lenses section + section{border-inline-start:0;padding-inline-start:0;border-top:1px solid var(--desk-line);padding-block-start:12px}}
+
+.desk-interior .daily-call { padding:clamp(16px,2.6vw,34px); border-radius:3px; }
+.daily-call-head h2 { font:500 clamp(1.6rem,3vw,2.3rem)/1.2 var(--desk-serif); }
+.daily-lenses h3 { font-size:1.22rem; }
+.daily-lenses ul { font-size:.95rem; }
