@@ -3072,6 +3072,9 @@ def api(path, q):
                       persist=True, max_stale=6 * 3600, bg_refresh=True, wait=10)
     if path == '/api/status':
         return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': len(_cache), 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}, 'live': live_status()}
+    if path == '/api/hormuz':
+        from hormuz import get_hormuz
+        return get_hormuz()
     if path == '/api/health':
         return {'ok': True, 'time': datetime.now().isoformat()}
     return None
