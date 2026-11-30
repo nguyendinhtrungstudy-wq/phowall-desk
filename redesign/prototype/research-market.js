@@ -13,17 +13,30 @@ byId('end-date').max = marketToday();
 let result, assets, selected;
 let requestNumber = 0;
 
-async function prices(symbol) {
-  if (crypto.has(symbol)) {
-    const {data} = await readJson('/api/research/crypto/history?symbol=' + symbol);
-    return {symbol,rows:data.rows,source:data.source};
-  }
-  const {data} = await readJson('/api/bars?symbol=' + encodeURIComponent(symbol) + '&tf=1D');
+async function dailyRows(data, source) {
   const today = marketToday(), afterClose = Number(marketHour.format(new Date())) >= 16;
-  const rows = (data.bars || []).filter(bar => bar.d < today || (bar.d === today && afterClose))
-    .map(bar => ({date:bar.d,close:bar.c}));
+  const rows = (data.bars || data.rows || []).map(bar => ({
+    date: bar.d || bar.date, close: bar.c ?? bar.close,
+  })).filter(bar => bar.date && Number.isFinite(bar.close) && (bar.date < today || (bar.date === today && afterClose)));
   if (!rows.length) throw new Error('chưa có nến ngày hợp lệ.');
-  return {symbol,rows,source:data.source};
+  return {rows,source};
+}
+async function prices(symbol) {
+  const errors = [];
+  if (crypto.has(symbol)) {
+    try {
+      const {data} = await readJson('/api/research/crypto/history?symbol=' + symbol);
+      const loaded = await dailyRows(data, data.source || 'Coinbase Exchange');
+      return {symbol,...loaded};
+    } catch (error) { errors.push(error.message); }
+  }
+  try {
+    const {data} = await readJson('/api/bars?symbol=' + encodeURIComponent(symbol) + '&tf=1D');
+    const loaded = await dailyRows(data, data.source);
+    return {symbol,...loaded};
+  } catch (error) {
+    throw new Error(errors.filter(Boolean).concat(error.message).join(' · '));
+  }
 }
 function drawMatrix() {
   const {returns} = result;
