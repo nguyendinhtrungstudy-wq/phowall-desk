@@ -128,6 +128,10 @@ def hydrate_persistent_cache():
                 _cache[key] = (t, v); n += 1
     n += _hydrate_liquidity_seed()
     n += _hydrate_flow_seed()
+    n += _hydrate_json_seed('gex_seed.json', 'gex:SPY', lambda d: isinstance(d, dict) and d.get('strikes'))
+    n += _hydrate_json_seed('rrg_seed.json', 'rrg:' + ','.join(SECTORS), lambda d: isinstance(d, dict) and d.get('series'))
+    n += _hydrate_json_seed('screener_seed.json', 'screener:all', lambda d: isinstance(d, list) and len(d) >= 20)
+    n += _hydrate_json_seed('internals_seed.json', 'internals', lambda d: isinstance(d, dict) and d.get('universe'))
     return n
 
 def _load_liquidity_seed():
@@ -197,6 +201,42 @@ def _hydrate_flow_seed():
                 _cache[key] = (t, rows)
                 n += 1
     return n
+
+def _seed_timestamp(d):
+    if not isinstance(d, dict):
+        return time.time() - 8 * 86400
+    for key in ('asof', 'asOf', 'date'):
+        val = d.get(key)
+        if not val:
+            continue
+        try:
+            return datetime.fromisoformat(str(val).replace('Z', '')[:19]).timestamp()
+        except Exception:
+            pass
+        try:
+            return datetime.strptime(str(val)[:10], '%Y-%m-%d').replace(tzinfo=timezone.utc).timestamp()
+        except Exception:
+            pass
+    return time.time() - 8 * 86400
+
+def _hydrate_json_seed(filename, cache_key, validate):
+    """Load a committed last-good snapshot so a page never starts empty after deploy."""
+    path = os.path.join(DATA_DIR, filename)
+    try:
+        d = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return 0
+    payload = d.get('payload', d)
+    if not validate(payload):
+        return 0
+    t = _seed_timestamp(d if isinstance(d, dict) else {})
+    with _lock:
+        cur = _cache.get(cache_key)
+        if cur is None or cur[0] < t:
+            _cache[cache_key] = (t, payload)
+            return 1
+    return 0
+
 
 def _cache_get(key, load_disk=False):
     with _lock:
@@ -322,7 +362,15 @@ def http_get(url, ua=BROWSER_UA, headers=None, timeout=25, raw=False):
             return data if raw else data.decode('utf-8', 'replace')
         except urllib.error.HTTPError as e:
             last = e
-            if e.code in (401, 403, 429) and i < 2:
+            if e.code == 429 and i < 2:
+                ra = e.headers.get('Retry-After') if e.headers else None
+                try:
+                    delay = min(15, max(1, int(ra)))
+                except (TypeError, ValueError):
+                    delay = 1.5 * (i + 1)
+                time.sleep(delay)
+                continue
+            if e.code in (401, 403) and i < 2:
                 continue
             raise
         except Exception as e:
@@ -820,38 +868,266 @@ def og_image(url):
     return cached('og:' + url, 86400, go)
 
 # ---------------------------------------------------------------- Nasdaq public api
+_nasdaq_skip_until = 0
+_nasdaq_skip_code = ''
+
+def nasdaq_blocked():
+    return time.time() < _nasdaq_skip_until
+
 def nasdaq(path):
-    return jget('https://api.nasdaq.com' + path, headers={
-        'Accept': 'application/json, text/plain, */*',
-        'Origin': 'https://www.nasdaq.com',
-        'Referer': 'https://www.nasdaq.com/',
-    })
+    """Nasdaq public JSON. After a 403/429 from a datacenter IP, skip further calls briefly
+    so pages fall through to Yahoo/CNBC instead of hammering a blocked endpoint."""
+    global _nasdaq_skip_until, _nasdaq_skip_code
+    if nasdaq_blocked():
+        raise RuntimeError('Nasdaq tạm bỏ qua (HTTP %s)' % _nasdaq_skip_code)
+    try:
+        return jget('https://api.nasdaq.com' + path, headers={
+            'Accept': 'application/json, text/plain, */*',
+            'Origin': 'https://www.nasdaq.com',
+            'Referer': 'https://www.nasdaq.com/',
+        })
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 429):
+            _nasdaq_skip_until = time.time() + (180 if e.code == 429 else 600)
+            _nasdaq_skip_code = str(e.code)
+        raise
 
 def asset_class(sym):
     # etf list used by the tools; everything else = stocks
     etfs = {'SPY','QQQ','IWM','DIA','XLK','XLF','XLE','XLV','XLY','XLP','XLI','XLB','XLU','XLRE','XLC','SMH','GLD','TLT','ARKK','VTI','VOO','IVV','SOXX','XBI','KRE','USO','SLV','HYG','LQD','EEM','EFA','VXX','TQQQ','SQQQ','SPXL','SOXL','IBIT'}
     return 'etf' if sym.upper() in etfs else 'stocks'
 
+def _history_rows(raw, sym=None):
+    """Accept either a plain row list (legacy cache) or {'rows','source'}."""
+    if isinstance(raw, dict) and 'rows' in raw:
+        if sym:
+            _HISTORY_SRC[sym] = raw.get('source') or _HISTORY_SRC.get(sym) or 'daily history'
+        return raw['rows']
+    return raw or []
+
 def get_history(sym, days=800):
     sym = sym.upper()
-    full = _history_full(sym)
+    full = _history_rows(_history_full(sym), sym)
     cut = (datetime.now() - timedelta(days=days)).strftime('%Y-%m-%d')
     return [r for r in full if r['d'] >= cut]
 
-def _history_full(sym):
-    def go():
-        to = datetime.now(); fr = to - timedelta(days=900)
-        d = nasdaq(f"/api/quote/{urllib.parse.quote(sym)}/historical?assetclass={asset_class(sym)}&fromdate={fr:%Y-%m-%d}&limit=9999&todate={to:%Y-%m-%d}")
-        rows = ((d.get('data') or {}).get('tradesTable') or {}).get('rows') or []
+_HISTORY_SRC = {}
+
+def history_source(sym):
+    return _HISTORY_SRC.get((sym or '').upper()) or 'daily history'
+
+def _hist_rows_ok(rows, min_n=40):
+    if not isinstance(rows, list) or len(rows) < min_n:
+        return False
+    return all(isinstance(r, dict) and r.get('d') and r.get('c') is not None for r in rows[:5])
+
+def _hist_sort(rows):
+    out = [r for r in rows if r.get('d') and r.get('c') is not None]
+    out.sort(key=lambda r: r['d'])
+    # drop duplicate dates, keep last
+    dedup = {}
+    for r in out:
+        dedup[r['d']] = r
+    return [dedup[k] for k in sorted(dedup)]
+
+def _hist_from_yahoo(sym, days=900):
+    """Yahoo daily chart, preferably with a crumb session, otherwise the public chart URL."""
+    ysym = sym.replace('.', '-')
+    rng = '10y' if days > 1500 else ('5y' if days > 400 else '2y')
+    url = 'https://query1.finance.yahoo.com/v8/finance/chart/%s?range=%s&interval=1d&events=div%%2Csplits&includePrePost=false' % (
+        urllib.parse.quote(ysym), rng)
+    result = None
+    try:
+        d = _yahoo_json(url)
+        result = ((d.get('chart') or {}).get('result') or [None])[0]
+    except Exception:
+        result = None
+    if not result:
+        bars = _yahoo_chart(sym, '1d', rng)
         out = []
-        for r in rows:
-            try: dt = datetime.strptime(r['date'], '%m/%d/%Y')
-            except Exception: continue
-            out.append({'d': dt.strftime('%Y-%m-%d'), 'o': num(r['open']), 'h': num(r['high']), 'l': num(r['low']),
-                        'c': num(r['close']), 'v': num(r['volume'], 0)})
-        out.sort(key=lambda x: x['d'])
+        for b in bars:
+            try:
+                day = ny_time(int(b['t'])).strftime('%Y-%m-%d')
+            except Exception:
+                continue
+            out.append({'d': day, 'o': b['o'], 'h': b['h'], 'l': b['l'], 'c': b['c'], 'v': b.get('v') or 0})
+        out = _hist_sort(out)
+        if not _hist_rows_ok(out, 20):
+            raise RuntimeError('Yahoo chart empty')
         return out
-    return cached('hist:' + sym, 1800, go)
+    q = ((result.get('indicators') or {}).get('quote') or [None])[0] or {}
+    out = []
+    for i, t in enumerate(result.get('timestamp') or []):
+        o, h, l, c = q.get('open', [None])[i] if i < len(q.get('open') or []) else None, None, None, None
+        try:
+            o, h, l, c = q['open'][i], q['high'][i], q['low'][i], q['close'][i]
+        except Exception:
+            continue
+        if None in (o, h, l, c):
+            continue
+        try:
+            day = ny_time(int(t)).strftime('%Y-%m-%d')
+        except Exception:
+            continue
+        vol = 0
+        try:
+            vol = float((q.get('volume') or [0])[i] or 0)
+        except Exception:
+            vol = 0
+        out.append({'d': day, 'o': float(o), 'h': float(h), 'l': float(l), 'c': float(c), 'v': vol})
+    out = _hist_sort(out)
+    if not _hist_rows_ok(out, 20):
+        raise RuntimeError('Yahoo crumb chart empty')
+    return out
+
+def _hist_from_cnbc(sym):
+    """CNBC daily (or denser) chart ranges. Skip clearly weekly series."""
+    best = []
+    for rng in ('1Y', 'YTD', '5Y'):
+        try:
+            d = jget('https://ts-api.cnbc.com/harmony/app/charts/%s.json?symbol=%s' % (rng, urllib.parse.quote(cnbc_symbol(sym))))
+        except Exception:
+            continue
+        raw = ((d.get('barData') or {}).get('priceBars')) or []
+        rows = []
+        for r in raw:
+            try:
+                t = int(r['tradeTimeinMills']) // 1000
+                day = ny_time(t).strftime('%Y-%m-%d')
+                rows.append({'d': day, 'o': float(r['open']), 'h': float(r['high']), 'l': float(r['low']),
+                             'c': float(r['close']), 'v': float(r.get('volume') or 0)})
+            except (KeyError, ValueError, TypeError):
+                continue
+        rows = _hist_sort(rows)
+        if len(rows) < 40:
+            continue
+        # median calendar gap: daily ~1, weekly ~7
+        gaps = [(datetime.strptime(rows[i]['d'], '%Y-%m-%d') - datetime.strptime(rows[i - 1]['d'], '%Y-%m-%d')).days
+                for i in range(1, len(rows))]
+        gaps.sort()
+        median = gaps[len(gaps) // 2] if gaps else 99
+        if median <= 3 and len(rows) > len(best):
+            best = rows
+    if not _hist_rows_ok(best, 40):
+        raise RuntimeError('CNBC daily history empty')
+    return best
+
+def _hist_from_stooq(sym):
+    s = sym.lower().replace('.', '-')
+    if s.endswith('-usd'):
+        st = s  # e.g. btc-usd
+    else:
+        st = s + '.us'
+    text = http_get('https://stooq.com/q/d/l/?s=%s&i=d' % urllib.parse.quote(st), timeout=20)
+    if text.lstrip().startswith('<') or 'Date' not in text[:80]:
+        raise RuntimeError('Stooq blocked or empty')
+    out = []
+    for line in text.strip().splitlines()[1:]:
+        parts = line.split(',')
+        if len(parts) < 6 or not re.match(r'\d{4}-\d{2}-\d{2}$', parts[0]):
+            continue
+        try:
+            o, h, l, c = float(parts[1]), float(parts[2]), float(parts[3]), float(parts[4])
+            v = float(parts[5] or 0)
+        except (ValueError, TypeError):
+            continue
+        out.append({'d': parts[0], 'o': o, 'h': h, 'l': l, 'c': c, 'v': v})
+    out = _hist_sort(out)
+    if not _hist_rows_ok(out, 40):
+        raise RuntimeError('Stooq history short')
+    return out
+
+def _hist_from_finnhub(sym, days=900):
+    key = globals().get('FINNHUB_KEY') or os.environ.get('FINNHUB_API_KEY', '').strip()
+    if not key:
+        raise RuntimeError('no Finnhub key')
+    rest = globals().get('FINNHUB_REST') or os.environ.get('FINNHUB_REST_URL', 'https://finnhub.io/api/v1')
+    to = int(time.time()); fr = to - int(days) * 86400
+    url = rest + '/stock/candle?symbol=%s&resolution=D&from=%d&to=%d' % (urllib.parse.quote(sym), fr, to)
+    req = urllib.request.Request(url, headers={'X-Finnhub-Token': key, 'User-Agent': 'PhoWallDesk/1.0', 'Accept': 'application/json'})
+    with urllib.request.urlopen(req, timeout=20, context=SSL_CTX) as r:
+        d = json.loads(r.read().decode('utf-8', 'replace'))
+    if (d or {}).get('s') != 'ok':
+        raise RuntimeError('Finnhub candle %s' % ((d or {}).get('s') or 'empty'))
+    out = []
+    for i, t in enumerate(d.get('t') or []):
+        try:
+            day = ny_time(int(t)).strftime('%Y-%m-%d')
+            out.append({'d': day, 'o': float(d['o'][i]), 'h': float(d['h'][i]), 'l': float(d['l'][i]),
+                        'c': float(d['c'][i]), 'v': float((d.get('v') or [0])[i] or 0)})
+        except Exception:
+            continue
+    out = _hist_sort(out)
+    if not _hist_rows_ok(out, 20):
+        raise RuntimeError('Finnhub history short')
+    return out
+
+def _hist_from_coinbase(sym):
+    product = {'BTC-USD': 'BTC-USD', 'ETH-USD': 'ETH-USD'}.get(sym)
+    if not product:
+        raise RuntimeError('not a Coinbase pair')
+    raw = json.loads(http_get('https://api.exchange.coinbase.com/products/%s/candles?granularity=86400' % product, timeout=20))
+    out = []
+    for row in raw or []:
+        try:
+            t, low, high, open_, close, vol = row[:6]
+            day = datetime.fromtimestamp(int(t), timezone.utc).strftime('%Y-%m-%d')
+            out.append({'d': day, 'o': float(open_), 'h': float(high), 'l': float(low), 'c': float(close), 'v': float(vol or 0)})
+        except Exception:
+            continue
+    out = _hist_sort(out)
+    if not _hist_rows_ok(out, 20):
+        raise RuntimeError('Coinbase candles short')
+    return out
+
+def _hist_from_nasdaq(sym):
+    to = datetime.now(); fr = to - timedelta(days=900)
+    d = nasdaq(f"/api/quote/{urllib.parse.quote(sym)}/historical?assetclass={asset_class(sym)}&fromdate={fr:%Y-%m-%d}&limit=9999&todate={to:%Y-%m-%d}")
+    rows = ((d.get('data') or {}).get('tradesTable') or {}).get('rows') or []
+    out = []
+    for r in rows:
+        try:
+            dt = datetime.strptime(r['date'], '%m/%d/%Y')
+        except Exception:
+            continue
+        out.append({'d': dt.strftime('%Y-%m-%d'), 'o': num(r['open']), 'h': num(r['high']), 'l': num(r['low']),
+                    'c': num(r['close']), 'v': num(r['volume'], 0)})
+    out = _hist_sort(out)
+    if not _hist_rows_ok(out, 40):
+        raise RuntimeError('Nasdaq history empty')
+    return out
+
+def _history_full(sym):
+    """Shared daily history for /api/history, /api/bars 1D/1W, RRG, technicals, DMA and correlation.
+
+    Live-first fallbacks: Yahoo (crumb) → Finnhub → CNBC → Stooq → Nasdaq last.
+    Crypto (BTC-USD, ETH-USD) uses Yahoo then Coinbase. Last-good is persisted on disk.
+    """
+    sym = (sym or '').upper().strip()
+    def go():
+        errors = []
+        crypto = sym in ('BTC-USD', 'ETH-USD')
+        chain = [('Yahoo Finance', lambda: _hist_from_yahoo(sym, 900))]
+        if crypto:
+            chain.append(('Coinbase Exchange', lambda: _hist_from_coinbase(sym)))
+        else:
+            chain.append(('Finnhub', lambda: _hist_from_finnhub(sym, 900)))
+            chain.append(('CNBC chart', lambda: _hist_from_cnbc(sym)))
+            chain.append(('Stooq', lambda: _hist_from_stooq(sym)))
+            if not nasdaq_blocked():
+                chain.append(('Nasdaq historical prices', lambda: _hist_from_nasdaq(sym)))
+        for name, fn in chain:
+            try:
+                rows = fn()
+            except Exception as e:
+                errors.append('%s: %s' % (name, e))
+                continue
+            if _hist_rows_ok(rows, 20 if crypto else 40):
+                _HISTORY_SRC[sym] = name
+                return {'rows': rows, 'source': name}
+            errors.append('%s: too few rows (%s)' % (name, len(rows) if rows else 0))
+        raise RuntimeError('Không lấy được lịch sử giá %s (%s)' % (sym, '; '.join(errors)[:280]))
+    return cached('hist:' + sym, 1800, go, persist=True, max_stale=14 * 86400, bg_refresh=True)
 
 # ---------------------------------------------------------------- candles for the real-time chart (CNBC intraday + Nasdaq daily)
 BAR_TFS = {'1m': 60, '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '1D': 86400, '1W': 604800}
@@ -945,7 +1221,7 @@ def get_bars(sym, tf):
     res = {'symbol': sym, 'tf': tf}
     if tf in ('1D', '1W'):
         rows = [r for r in get_history(sym, 900) if None not in (r['o'], r['h'], r['l'], r['c'])]
-        src = 'Nasdaq historical prices'
+        src = history_source(sym)
         try:
             today = _regular_session_day(_cnbc_chart(sym, '1D'))
             if today and rows and today['d'] > rows[-1]['d']:
@@ -981,10 +1257,32 @@ def get_earnings(date):
 
 def get_screener(exchange='nasdaq', sort='marketCap', order='desc', limit=50):
     def go():
-        d = nasdaq(f'/api/screener/stocks?tableonly=true&limit={limit}&exchange={exchange}&sortColumn={sort}&sortOrder={order}')
-        rows = ((d.get('data') or {}).get('table') or {}).get('rows') or (d.get('data') or {}).get('rows') or []
-        return rows
-    return cached(f'scr:{exchange}:{sort}:{order}:{limit}', 300, go)
+        if not nasdaq_blocked():
+            try:
+                d = nasdaq(f'/api/screener/stocks?tableonly=true&limit={limit}&exchange={exchange}&sortColumn={sort}&sortOrder={order}')
+                rows = ((d.get('data') or {}).get('table') or {}).get('rows') or (d.get('data') or {}).get('rows') or []
+                if rows:
+                    return rows
+            except Exception:
+                pass
+        # Live fallback: CNBC batch quotes on the local universe, same shape as Nasdaq rows.
+        all_rows = screener_all() or []
+        key_map = {'marketCap': 'mc', 'pctchange': 'cp', 'volume': 'v', 'lastsale': 'p', 'netchange': 'c'}
+        field = key_map.get(sort, 'mc')
+        rev = (order or 'desc').lower() != 'asc'
+        ranked = sorted(all_rows, key=lambda r: (r.get(field) is not None, r.get(field) or 0), reverse=rev)
+        out = []
+        for r in ranked[:int(limit) or 50]:
+            out.append({
+                'symbol': r.get('s'), 'name': r.get('n'), 'lastsale': r.get('p'),
+                'netchange': r.get('c'), 'pctchange': r.get('cp'), 'volume': r.get('v'),
+                'marketCap': r.get('mc'), 'sector': r.get('sec'), 'industry': r.get('ind'),
+                'country': r.get('ctry'), 'ipoyear': r.get('ipo'),
+            })
+        if not out:
+            raise RuntimeError('screener empty')
+        return out
+    return cached(f'scr:{exchange}:{sort}:{order}:{limit}', 300, go, persist=True, max_stale=7 * 86400, bg_refresh=True, wait=8)
 
 def search_symbols(q):
     q = (q or '').strip()
@@ -1171,6 +1469,8 @@ def get_chain(sym, max_days=60):
         today = datetime.now()
         to = today + timedelta(days=max_days)
         try:
+            if nasdaq_blocked():
+                raise RuntimeError('Nasdaq temporarily skipped')
             d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all")
             data = d.get('data') or {}
             m = re.search(r'\$([\d,\.]+)', data.get('lastTrade') or '')
@@ -1248,7 +1548,8 @@ def compute_gex(sym):
     return {'symbol': sym.upper(), 'spot': S, 'totalGexPer1pct': total, 'callWall': call_wall, 'putWall': put_wall,
             'gammaFlip': flip, 'regime': 'positive' if total > 0 else 'negative', 'dhi': dhi,
             'strikes': [e for e in strikes if S * 0.85 <= e['strike'] <= S * 1.15], 'sweep': sweep,
-            'asOf': datetime.now().isoformat(timespec='seconds'), 'contracts': len(opts)}
+            'asOf': datetime.now().isoformat(timespec='seconds'), 'contracts': len(opts),
+            'source': ch.get('source') or 'option chain'}
 
 def compute_flow(symbols, min_premium=250_000):
     out, fetched, failed = [], 0, []
@@ -1303,6 +1604,8 @@ def compute_rrg(symbols, bench='SPY', tail=6, n=14):
         try: return get_history(x, 900)
         except Exception: return None
     with ThreadPoolExecutor(6) as ex: hist = dict(zip([bench] + list(symbols), ex.map(_h, [bench] + list(symbols))))
+    if not hist.get(bench):
+        raise RuntimeError('Không lấy được lịch sử giá của chỉ số so sánh %s.' % bench)
     b = weekly(hist[bench]); res = []
     for s in symbols:
         if not hist.get(s): continue
@@ -1319,7 +1622,8 @@ def compute_rrg(symbols, bench='SPY', tail=6, n=14):
         pts = [{'d': keys[i], 'x': 100 + (ratio[i] - 100) * 1.0, 'y': 100 + (mom[i] - 100) * 1.0}
                for i in range(len(keys)) if ratio[i] is not None and mom[i] is not None][-tail:]
         if pts: res.append({'symbol': s, 'name': SECTORS.get(s, s), 'points': pts})
-    return {'bench': bench, 'series': res}
+    srcs = sorted({history_source(s) for s in [bench] + list(symbols) if hist.get(s)})
+    return {'bench': bench, 'series': res, 'source': ' · '.join(srcs) or 'daily history'}
 
 # ---------------------------------------------------------------- SEC: tickers, 13F, financials
 def sec_get(url, raw=False):
@@ -1848,19 +2152,90 @@ def fut_symbol(root):
 FUT_NAMES = {'ES': 'E-mini S&P 500', 'NQ': 'E-mini Nasdaq-100', 'YM': 'E-mini Dow', 'RTY': 'E-mini Russell 2000'}
 
 # ---------------------------------------------------------------- stock screener (Nasdaq screener, all US listings)
+_SCREENER_SRC = {'name': 'Nasdaq screener'}
+
+def _screener_from_nasdaq():
+    d = nasdaq('/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true')
+    rows = (d.get('data') or {}).get('rows') or []
+    out = []
+    for r in rows:
+        last = num(r.get('lastsale'))
+        if last is None:
+            continue
+        out.append({'s': r['symbol'], 'n': (r.get('name') or '').replace(' Common Stock', '').replace(' Class A', ''), 'p': last,
+                    'c': num(r.get('netchange')), 'cp': num(r.get('pctchange')), 'v': num(r.get('volume'), 0), 'mc': num(r.get('marketCap')),
+                    'sec': r.get('sector') or '', 'ind': r.get('industry') or '', 'ctry': r.get('country') or '', 'ipo': r.get('ipoyear') or ''})
+    if not out:
+        raise RuntimeError('Nasdaq screener empty')
+    _SCREENER_SRC['name'] = 'Nasdaq screener'
+    return out
+
+def _screener_from_quotes():
+    """Live CNBC quotes for a broad US universe (S&P 500 + NDX + popular names)."""
+    symbols, names, secs = [], {}, {}
+    try:
+        for c in (sp500_list() or []):
+            s = c.get('s')
+            if s:
+                symbols.append(s); names[s] = c.get('n') or s; secs[s] = c.get('sec') or ''
+    except Exception:
+        pass
+    try:
+        for s in (ndx_list() or []):
+            if s not in names:
+                symbols.append(s); names[s] = s; secs[s] = secs.get(s) or ''
+    except Exception:
+        pass
+    try:
+        for it in (symbol_universe() or [])[:400]:
+            s = (it.get('symbol') or '').upper()
+            if s and s not in names and re.match(r'^[A-Z]{1,5}$', s):
+                symbols.append(s); names[s] = it.get('name') or s; secs[s] = it.get('exchange') or ''
+    except Exception:
+        pass
+    # always include a liquid core so the table is never empty when CNBC is up
+    for s, n, _ex in _POPULAR_SYMBOLS[:80]:
+        if s not in names:
+            symbols.append(s); names[s] = n; secs[s] = ''
+    seen, uniq = set(), []
+    for s in symbols:
+        if s and s not in seen:
+            seen.add(s); uniq.append(s)
+    q = _quote_batches(uniq[:600])
+    out = []
+    for s in uniq:
+        x = q.get(s) or q.get(s.replace('.', '-'))
+        if not x or x.get('last') is None:
+            continue
+        last = x['last']
+        prev = x.get('prevClose')
+        chg = x.get('change')
+        if chg is None and prev not in (None, 0):
+            chg = last - prev
+        cp = x.get('changePct')
+        if cp is None and prev not in (None, 0):
+            cp = (last - prev) / prev * 100
+        out.append({
+            's': s, 'n': names.get(s) or x.get('name') or s, 'p': last,
+            'c': chg, 'cp': cp, 'v': _vol(x.get('volume')), 'mc': _mcap(x.get('mktCap')),
+            'sec': secs.get(s) or '', 'ind': '', 'ctry': '', 'ipo': '',
+        })
+    if len(out) < 30:
+        raise RuntimeError('only %s CNBC screener quotes' % len(out))
+    _SCREENER_SRC['name'] = 'CNBC quotes · S&P 500 / Nasdaq-100 / vũ trụ mã'
+    return out
+
 def screener_all():
     def go():
-        d = nasdaq('/api/screener/stocks?tableonly=true&limit=25&offset=0&download=true')
-        rows = (d.get('data') or {}).get('rows') or []
-        out = []
-        for r in rows:
-            last = num(r.get('lastsale')); 
-            if last is None: continue
-            out.append({'s': r['symbol'], 'n': (r.get('name') or '').replace(' Common Stock', '').replace(' Class A', ''), 'p': last,
-                        'c': num(r.get('netchange')), 'cp': num(r.get('pctchange')), 'v': num(r.get('volume'), 0), 'mc': num(r.get('marketCap')),
-                        'sec': r.get('sector') or '', 'ind': r.get('industry') or '', 'ctry': r.get('country') or '', 'ipo': r.get('ipoyear') or ''})
-        return out
-    return cached('screener:all', 120, go, bg_refresh=True, max_stale=900, wait=8)
+        if not nasdaq_blocked():
+            try:
+                rows = _screener_from_nasdaq()
+                if rows:
+                    return rows
+            except Exception:
+                pass
+        return _screener_from_quotes()
+    return cached('screener:all', 120, go, persist=True, max_stale=7 * 86400, bg_refresh=True, wait=8)
 
 # ---------------------------------------------------------------- Market internals (own build from S&P 500 + Nasdaq-100 quotes)
 def sp500_list():
@@ -1879,11 +2254,52 @@ def sp500_list():
             return json.load(open(path))['rows']
         raise
 
+# Last-resort Nasdaq-100 tickers (rebalanced occasionally). Prefer a live list when a source answers.
+_NDX_FALLBACK = [
+    'AAPL','ABNB','ADBE','ADI','ADP','ADSK','AEP','AMAT','AMD','AMGN','AMZN','ANSS','APP','ARM','ASML','AVGO','AZN','BIIB',
+    'BKNG','BKR','CCEP','CDNS','CDW','CEG','CHTR','CMCSA','COST','CPRT','CRWD','CSGP','CSCO','CSX','CTAS','CTSH','DASH',
+    'DDOG','DXCM','EA','EXC','FANG','FAST','FTNT','GEHC','GILD','GOOG','GOOGL','HON','IDXX','INTC','INTU','ISRG','KDP',
+    'KHC','KLAC','LIN','LRCX','LULU','MAR','MCHP','MDB','MDLZ','MELI','META','MNST','MRVL','MSFT','MSTR','MU','NFLX',
+    'NVDA','NXPI','ODFL','ON','ORLY','PANW','PAYX','PCAR','PDD','PEP','PLTR','PYPL','QCOM','REGN','ROP','ROST','SBUX',
+    'SNPS','TEAM','TMUS','TSLA','TTD','TTWO','TXN','VRSK','VRTX','WBD','WDAY','XEL','ZS',
+]
+
+def _ndx_from_file():
+    path = os.path.join(DATA_DIR, 'ndx.json')
+    if not os.path.exists(path):
+        return []
+    try:
+        d = json.load(open(path, encoding='utf-8'))
+        rows = d.get('rows') or d
+        return [s for s in rows if isinstance(s, str) and s]
+    except Exception:
+        return []
+
 def ndx_list():
+    path = os.path.join(DATA_DIR, 'ndx.json')
     def go():
-        d = nasdaq('/api/quote/list-type/nasdaq100')
-        return [r['symbol'] for r in ((d.get('data') or {}).get('data') or {}).get('rows', [])]
-    return cached('ndxlist', 86400, go)
+        if not nasdaq_blocked():
+            try:
+                d = nasdaq('/api/quote/list-type/nasdaq100')
+                rows = [r['symbol'] for r in ((d.get('data') or {}).get('data') or {}).get('rows', [])]
+                if len(rows) >= 80:
+                    try:
+                        with open(path, 'w') as f:
+                            json.dump({'ts': time.time(), 'rows': rows}, f)
+                    except Exception:
+                        pass
+                    return rows
+            except Exception:
+                pass
+        disk = _ndx_from_file()
+        if len(disk) >= 80:
+            return disk
+        return list(_NDX_FALLBACK)
+    try:
+        return cached('ndxlist', 86400, go)
+    except Exception:
+        disk = _ndx_from_file()
+        return disk or list(_NDX_FALLBACK)
 
 def _mcap(s):
     if not s: return None
@@ -1937,7 +2353,11 @@ def dma_data(symbols):
 
 def compute_internals():
     cons = sp500_list(); secmap = {c['s']: c['sec'] for c in cons}
-    symbols = sorted(set(secmap) | set(ndx_list()))
+    try:
+        ndx = ndx_list() or []
+    except Exception:
+        ndx = []
+    symbols = sorted(set(secmap) | set(ndx))
     q = _quote_batches(symbols)
     dma, dma_date = dma_data(symbols)
     rows = []
@@ -1945,13 +2365,21 @@ def compute_internals():
         x = q.get(s) or q.get(s.replace('.', '-'))
         if not x or x.get('last') is None or x.get('prevClose') in (None, 0): continue
         rows.append((s, x))
-    if len(rows) < 300: raise RuntimeError(f'only {len(rows)} quotes returned')
+    if len(rows) < 80: raise RuntimeError(f'only {len(rows)} quotes returned')
     adv = dec = unch = 0; upv = dnv = 0.0; nh = nl = nh2 = nl2 = 0; above_open = n_open = 0
     a50 = n50 = a200 = n200 = 0
     sectors = {}; times = []; status = {}
     movers = []
     for s, x in rows:
-        ch = x['last'] - x['prevClose']; vol = num(x.get('volume'), 0) if not isinstance(x.get('volume'), str) else _vol(x.get('volume'))
+        # Premarket/official close feeds often set last == prevClose; prefer the session change field.
+        ch = None
+        if x.get('last') is not None and x.get('prevClose') not in (None, 0) and x['last'] != x['prevClose']:
+            ch = x['last'] - x['prevClose']
+        elif x.get('change') is not None:
+            ch = x['change']
+        else:
+            ch = (x.get('last') or 0) - (x.get('prevClose') or 0)
+        vol = num(x.get('volume'), 0) if not isinstance(x.get('volume'), str) else _vol(x.get('volume'))
         if ch > 0: adv += 1; upv += vol
         elif ch < 0: dec += 1; dnv += vol
         else: unch += 1
@@ -1989,7 +2417,7 @@ def _vol(s):
     return float(m.group(1)) * {'K': 1e3, 'M': 1e6, 'B': 1e9, '': 1}[m.group(2)] if m else 0.0
 
 def internals_cached():
-    return cached('internals', 20, compute_internals, bg_refresh=True, max_stale=900, wait=8)
+    return cached('internals', 20, compute_internals, persist=True, bg_refresh=True, max_stale=7 * 86400, wait=8)
 
 def heatmap_data():
     def go():
@@ -2919,15 +3347,15 @@ SRC = {  # path -> (source, class)  class: realtime | delayed | eod | daily | qu
     '/api/og': ('Open Graph (publisher page)', 'news'),
     '/api/search': ('Nasdaq symbol lookup', 'daily'),
     '/api/symbols': ('SEC company_tickers_exchange + Nasdaq screener', 'daily'),
-    '/api/history': ('Nasdaq historical prices', 'eod'),
+    '/api/history': ('Daily history (Yahoo / CNBC / Stooq / Nasdaq)', 'eod'),
     '/api/bars': ('CNBC chart (intraday) + Nasdaq historical (daily); live ticks from Finnhub (IEX) when enabled', 'realtime'),
     '/api/technicals': ('Nasdaq historical prices (own calculation)', 'eod'),
     '/api/earnings': ('Nasdaq earnings calendar (Zacks)', 'daily'),
-    '/api/screener': ('Nasdaq screener', 'delayed'),
-    '/api/screener/all': ('Nasdaq screener (all US listings)', 'delayed'),
-    '/api/gex': ('Nasdaq option chain (prices ~15 min delayed, open interest = prior close) + own Black-Scholes', 'delayed'),
-    '/api/flow': ('Nasdaq option chain (volume ~15 min delayed)', 'delayed'),
-    '/api/rrg': ('Nasdaq historical prices (own calculation)', 'eod'),
+    '/api/screener': ('Stock screener (Nasdaq or CNBC live quotes)', 'delayed'),
+    '/api/screener/all': ('Stock screener (Nasdaq or CNBC live quotes)', 'delayed'),
+    '/api/gex': ('Option chain (Yahoo or Nasdaq, ~15 min delayed, OI = prior close) + own Black-Scholes', 'delayed'),
+    '/api/flow': ('Option chain (Yahoo or Nasdaq, volume ~15 min delayed)', 'delayed'),
+    '/api/rrg': ('Relative rotation from daily history (Yahoo / CNBC / Stooq)', 'eod'),
     '/api/13f': ('SEC EDGAR 13F-HR', 'quarterly'),
     '/api/13f/funds': ('SEC EDGAR', 'quarterly'),
     '/api/financials': ('SEC EDGAR XBRL 10-K', 'quarterly'),
@@ -2957,13 +3385,19 @@ def freshness_headers(path, res, meta):
                 if age > 600 and not (sts & {'REG_MKT', 'PRE_MKT', 'POST_MKT'}): cls = 'closed'; note = 'Thị trường đang đóng cửa – hiển thị giá cuối phiên'
                 elif age > 600: cls = 'closed'; note = 'Giao dịch thưa hoặc đã đóng cửa'
         elif path == '/api/news' and isinstance(res, list) and res: data_time = datetime.fromtimestamp(res[0]['ts'], timezone.utc).isoformat()
-        elif path in ('/api/history', '/api/technicals') and isinstance(res, list) and res: data_time = res[-1]['d']
+        elif path in ('/api/history', '/api/technicals') and isinstance(res, list) and res:
+            data_time = res[-1]['d']
+            if meta.get('stale'):
+                note = 'Bản lưu gần nhất · nguồn live đang gián đoạn'
         elif path == '/api/bars' and isinstance(res, dict) and res.get('bars'):
             lb = res['bars'][-1]; source = res.get('source') or source
             if res.get('kind') == 'intraday':
                 data_time = datetime.fromtimestamp(lb['t'], timezone.utc).isoformat()
                 if now - lb['t'] > 1200: cls = 'closed'; note = 'Thị trường đóng cửa – nến của phiên gần nhất'
-            else: data_time = lb['d']; cls = 'eod'; note = 'Nến ngày: lịch sử Nasdaq, phiên hôm nay lấy từ CNBC'
+            else:
+                data_time = lb.get('d')
+                cls = 'eod'
+                note = 'Nến ngày từ ' + (res.get('source') or 'nguồn lịch sử') + '. Phiên hôm nay được bổ sung từ CNBC khi có.'
         elif path == '/api/internals' and isinstance(res, dict):
             data_time = res.get('latestQuoteTime')
             if not _market_open(res): cls = 'closed'; note = 'Thị trường đóng cửa – số liệu của phiên gần nhất'
@@ -2977,7 +3411,20 @@ def freshness_headers(path, res, meta):
         elif path == '/api/congress' and isinstance(res, list) and res: data_time = res[0].get('filed')
         elif path == '/api/liquidity' and isinstance(res, dict): data_time = res['latest']['d']; note = 'Fed H.4.1 cập nhật hằng tuần (thứ Năm)'
         elif path == '/api/er' and isinstance(res, dict): data_time = (res['quarters'][-1]['end'] if res.get('quarters') else None)
-        elif path in ('/api/gex', '/api/flow'): note = 'Giá quyền chọn trễ ~15 phút; open interest cập nhật 1 lần/ngày'
+        elif path in ('/api/gex', '/api/flow'):
+            if isinstance(res, dict) and res.get('source'):
+                source = res['source']
+            note = 'Giá quyền chọn trễ ~15 phút; open interest cập nhật 1 lần/ngày'
+            if meta.get('stale'):
+                note += ' · bản lưu gần nhất vì nguồn đang gián đoạn'
+        elif path == '/api/rrg' and isinstance(res, dict):
+            if res.get('source'):
+                source = res['source']
+            if res.get('series'):
+                last_pts = [((s.get('points') or [{}])[-1].get('d')) for s in res['series']]
+                data_time = _iso_max(last_pts)
+        elif path in ('/api/screener', '/api/screener/all'):
+            source = _SCREENER_SRC.get('name') or source
         elif path == '/api/earnings': note = 'lịch theo ngày'
     except Exception: pass
     fetched = meta.get('fetched') or now

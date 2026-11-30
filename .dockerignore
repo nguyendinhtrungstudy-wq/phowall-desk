@@ -2,6 +2,12 @@ data/*
 !data/liquidity_seed.json
 !data/flow_seed.json
 !data/hormuz-seed.json
+!data/gex_seed.json
+!data/rrg_seed.json
+!data/screener_seed.json
+!data/internals_seed.json
+!data/ndx.json
+!data/sp500.json
 __pycache__/
 *.pyc
 screenshots/
