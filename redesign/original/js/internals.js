@@ -1,5 +1,50 @@
 PW.init('internals');
 const $ = PW.$, esc = PW.esc;
+const futTicks = new Map();
+function paintFutures(quotes = {}, now = Date.now()) {
+  const host = document.getElementById('fut-proxy');
+  if (!host) return;
+  host.innerHTML = PW.futuresProxyList().map((p) => {
+    const fut = PW.q(quotes, p.fut) || {};
+    const proxy = PW.proxyQuote(PW.q(quotes, p.etf), futTicks.get(p.etf), now);
+    return `<article class="futures-card">` +
+      `<a href="/stock.html?symbol=${encodeURIComponent(p.fut)}"><span class="market-card-label">${esc(p.label)} · ${esc(p.name)}</span><span class="market-price">${PW.n(fut.last)}</span><span class="${PW.cls(fut.changePct)}">${PW.pct(fut.changePct)}</span><small class="quote-venue">${esc(PW.FUT_DELAY_LABEL)}</small></a>` +
+      `<a class="futures-proxy" href="/stock.html?symbol=${encodeURIComponent(p.etf)}"><span class="market-card-label">${esc(p.etf)}</span><span class="market-price">${PW.n(proxy.last)}</span><span class="${PW.cls(proxy.changePct)}">${PW.pct(proxy.changePct)}</span><small class="quote-venue" data-live="${proxy.live ? '1' : '0'}">${esc(proxy.label)}</small></a>` +
+    `</article>`;
+  }).join('');
+}
+async function loadFutures() {
+  let root = document.getElementById('root');
+  if (root && !document.getElementById('fut-proxy-card')) {
+    const card = document.createElement('div');
+    card.className = 'pw-card';
+    card.id = 'fut-proxy-card';
+    card.innerHTML = '<h2>Hợp đồng tương lai và ETF real-time</h2><p class="pw-note">ES, NQ, YM, RTY lấy giá CNBC (~10 phút trễ). Bên cạnh là ETF proxy real-time từ Finnhub, fallback CNBC. Ngoài giờ giao dịch mở rộng của ETF, futures vẫn có thể chạy.</p><div id="fut-proxy" class="futures-cards" aria-label="Hợp đồng tương lai và ETF real-time"></div>';
+    const first = root.querySelector('.pw-card');
+    root.insertBefore(card, first);
+  }
+  try {
+    const symbols = [...PW.futuresProxyList().map((p) => p.fut), ...PW.PROXY_ETFS];
+    const quotes = await PW.quoteMap(symbols);
+    paintFutures(quotes);
+    loadFutures.last = quotes;
+  } catch (e) {
+    const host = document.getElementById('fut-proxy');
+    if (host && !host.children.length) host.innerHTML = '<p class="pw-note">Chưa tải được giá futures/ETF.</p>';
+  }
+}
+PW.liveWatch(PW.PROXY_ETFS);
+PW.liveListen((payload) => {
+  if (!payload?.items) { if (loadFutures.last) paintFutures(loadFutures.last); return; }
+  const now = Date.now();
+  for (const [symbol, tick] of Object.entries(payload.items)) {
+    if (!PW.PROXY_ETFS.includes(symbol) || !tick || !tick.src || tick.src === 'rest') continue;
+    if (!Number.isFinite(tick.p) || tick.p <= 0 || !Number.isFinite(tick.t) || now - tick.t > 90000) continue;
+    if (tick.t < (futTicks.get(symbol)?.t || 0)) continue;
+    futTicks.set(symbol, tick);
+  }
+  if (loadFutures.last) paintFutures(loadFutures.last);
+});
 const K = (l, v, sub, cls) => `<div class="pw-kpi"><div class="l">${l}</div><div class="v ${cls || ''}">${v}</div><div class="pw-note" style="margin:2px 0 0">${sub || ''}</div></div>`;
 const f1 = (v) => (v == null ? '—' : v.toFixed(1));
 function bar(a, b) { const t = a + b || 1; return `<div class="bar2"><i style="width:${a / t * 100}%;background:#16a34a"></i><i style="width:${b / t * 100}%;background:#dc2626"></i></div>`; }
@@ -44,4 +89,4 @@ async function load() {
     Charts.line($('#i6'), xs, s.map((x) => x.nh - x.nl), { height: 200, color: '#d97706' });
   } catch (e) { $('#in-charts').innerHTML = `<div class="pw-err">${esc(e.message)}</div>`; }
 }
-load(); setInterval(load, 20000); PW.rerender = load;
+load(); loadFutures(); setInterval(load, 20000); setInterval(loadFutures, 15000); PW.rerender = () => { load(); loadFutures(); };

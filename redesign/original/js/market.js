@@ -21,8 +21,10 @@ const recent = (time, now) => Number.isFinite(time) && time <= now + 10000 && no
 const stamp = (label, time) => [label, time ? localTime(time) : ''].filter(Boolean).join(' · ');
 const head = '<thead><tr><th>Tài sản</th><th>Giá</th><th>+/−</th><th>%</th><th>Biên độ ngày</th><th>52 tuần</th><th>KL</th><th>Nguồn và thời điểm</th></tr></thead>';
 
-function addRow(body, symbol, label, link) {
+function addRow(body, symbol, label, link, opts = {}) {
   const row = body.insertRow();
+  if (opts.fut) row.classList.add('fut-row');
+  if (opts.proxy) row.classList.add('proxy-row');
   const asset = row.insertCell();
   if (link) {
     const anchor = document.createElement('a');
@@ -36,7 +38,7 @@ function addRow(body, symbol, label, link) {
   const [price, change, percent, range, year, vol, source] = Array.from({length:7}, () => row.insertCell());
   source.className = 'l';
   source.style.fontSize = '12px';
-  cells.set(symbol,{row, name, price, change, percent, range, year, vol, source});
+  cells.set(opts.key || symbol,{symbol, row, name, price, change, percent, range, year, vol, source, fut: !!opts.fut, proxy: !!opts.proxy});
 }
 
 function buildTables() {
@@ -50,7 +52,11 @@ function buildTables() {
     header.style.background = 'var(--surface-2)';
     header.style.fontWeight = '600';
     header.textContent = name;
-    for (const [symbol,label] of items) addRow(body, symbol, label, false);
+    for (const [symbol,label] of items) {
+      const proxy = PW.futuresProxy(symbol);
+      addRow(body, symbol, label, false, {fut: !!proxy});
+      if (proxy) addRow(body, proxy.etf, proxy.etf + ' · ETF proxy', true, {proxy: true, key: symbol + '#proxy'});
+    }
   }
   const sector = document.getElementById('sec-tbl');
   sector.innerHTML = head;
@@ -58,7 +64,7 @@ function buildTables() {
   for (const symbol of sectors) addRow(sectorBody,symbol,symbol,true);
 }
 
-function quoteFor(symbol, now) {
+function quoteFor(symbol, now, meta = {}) {
   const base = PW.q(snapshots,symbol);
   const tick = ticks.get(symbol);
   if (symbol === bitcoin) {
@@ -68,6 +74,14 @@ function quoteFor(symbol, now) {
       value:{...btc,change},
       label:stamp('Coinbase · ' + (btc.live && recent(btc.time, now) ? 'Trực tiếp' : 'Giao dịch gần nhất'), btc.time),
     };
+  }
+  if (meta.fut) {
+    if (base?.last == null) return {value:base,label:'CNBC · ' + PW.FUT_DELAY_LABEL};
+    return {value:base,label:stamp('CNBC · ' + PW.FUT_DELAY_LABEL, base.time)};
+  }
+  if (meta.proxy) {
+    const resolved = PW.proxyQuote(base, tick, now);
+    return {value:resolved,label:stamp((resolved.live ? 'Finnhub IEX · ' : 'CNBC · ') + resolved.label, resolved.time)};
   }
   if (stream.state === 'live' && stream.session === true && inRegularHours(now) && tick && recent(tick.t, now)) {
     const prior = base?.prevClose > 0 ? base.prevClose : tick.pc;
@@ -86,11 +100,12 @@ function quoteFor(symbol, now) {
   return {value:base,label:stamp('CNBC · ' + status, base.time)};
 }
 
-function paint(now = Date.now(), symbols = cells.keys()) {
-  for (const symbol of symbols) {
-    const {value:q,label} = quoteFor(symbol,now);
-    const row = cells.get(symbol);
-    row.name.textContent = sectors.includes(symbol) ? (q?.name || '') : '';
+function paint(now = Date.now(), keys = cells.keys()) {
+  for (const key of keys) {
+    const row = cells.get(key);
+    const symbol = row.symbol;
+    const {value:q,label} = quoteFor(symbol,now,row);
+    row.name.textContent = row.proxy ? (q?.open ? PW.PROXY_LIVE_LABEL : PW.PROXY_CLOSED_LABEL) : row.fut ? PW.FUT_DELAY_LABEL : (sectors.includes(symbol) ? (q?.name || '') : '');
     row.price.textContent = PW.n(q?.last, q?.last < 20 ? 3 : 2);
     row.change.className = PW.cls(q?.change);
     row.change.textContent = (q?.change > 0 ? '+' : '') + PW.n(q?.change,2);
@@ -132,15 +147,17 @@ PW.liveListen(payload => {
   if (payload.enabled === false) stream.state = 'disabled';
   if (stream.state !== 'live' || stream.session !== true) {
     ticks.clear();
-    paint(Date.now(),sectors);
+    paint(Date.now(), [...cells.keys()].filter((key) => sectors.includes(cells.get(key).symbol) || cells.get(key).proxy));
     return;
   }
   const now = Date.now();
   for (const [symbol,tick] of Object.entries(payload.items || {})) {
-    if (sectors.includes(symbol) && tick?.reg === true && tick.src && tick.src !== 'rest' &&
-        Number.isFinite(tick.p) && tick.p > 0 && recent(tick.t, now) && tick.t >= (ticks.get(symbol)?.t ?? 0)) {
+    const proxyKeys = [...cells.keys()].filter((key) => cells.get(key).proxy && cells.get(key).symbol === symbol);
+    if ((sectors.includes(symbol) || proxyKeys.length) && tick?.src && tick.src !== 'rest' &&
+        Number.isFinite(tick.p) && tick.p > 0 && recent(tick.t, now) && tick.t >= (ticks.get(symbol)?.t ?? 0) &&
+        (tick.reg === true || proxyKeys.length)) {
       ticks.set(symbol,tick);
-      paint(now,[symbol]);
+      paint(now, sectors.includes(symbol) ? [symbol, ...proxyKeys] : proxyKeys);
     }
   }
 });
@@ -155,7 +172,7 @@ buildTables();
 paint();
 PW.rerender = widgets;
 widgets();
-PW.liveWatch(sectors);
+PW.liveWatch([...sectors, ...PW.PROXY_ETFS]);
 watchBitcoin(quote => {
   btc = quote;
   paint(Date.now(),[bitcoin]);
