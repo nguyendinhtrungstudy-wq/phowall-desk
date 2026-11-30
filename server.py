@@ -82,6 +82,18 @@ _lock = threading.Lock()
 _tl = threading.local()
 DATA_DIR = os.path.join(ROOT, 'data')
 
+def _http_header_value(v):
+    """HTTP/1.1 header values must be latin-1. Quote anything else so send_header
+    cannot UnicodeEncodeError and reset the socket (Node then returns 502 'dang khoi dong')."""
+    s = '' if v is None else str(v)
+    s = s.replace(chr(13), ' ').replace(chr(10), ' ')
+    try:
+        s.encode('latin-1')
+        return s
+    except UnicodeEncodeError:
+        return urllib.parse.quote(s)
+
+
 def _note(fetched, stale):
     m = getattr(_tl, 'meta', None)
     if m is None: return
@@ -1304,7 +1316,7 @@ def get_screener(exchange='nasdaq', sort='marketCap', order='desc', limit=50):
     except LoadingError:
         if last:
             _note(last[0], True)
-            _SCREENER_SRC['name'] = 'Bản lưu screener · đang cập nhật'
+            _SCREENER_SRC['name'] = 'Screener snapshot · updating'
             out = from_all(last[1])
             if out:
                 return out
@@ -2251,7 +2263,7 @@ def _screener_from_quotes():
         })
     if len(out) < 30:
         raise RuntimeError('only %s CNBC screener quotes' % len(out))
-    _SCREENER_SRC['name'] = 'CNBC quotes · S&P 500 / Nasdaq-100 / vũ trụ mã'
+    _SCREENER_SRC['name'] = 'CNBC quotes · S&P 500 / Nasdaq-100 / universe'
     return out
 
 def _load_screener_seed():
@@ -2298,7 +2310,7 @@ def screener_all():
     except LoadingError:
         if last:
             _note(last[0], True)
-            _SCREENER_SRC['name'] = 'Bản lưu screener · đang cập nhật'
+            _SCREENER_SRC['name'] = 'Screener snapshot · updating'
             return last[1]
         raise
 
@@ -3623,7 +3635,8 @@ class Handler(SimpleHTTPRequestHandler):
                 code = 502; body = json.dumps({'error': str(e)[:300]}).encode()
                 if os.environ.get('VERBOSE'): traceback.print_exc()
             self.send_response(code)
-            for k, v in hdr.items(): self.send_header(k, v)
+            for k, v in hdr.items():
+                self.send_header(k, _http_header_value(v))
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers(); self.wfile.write(body); return
