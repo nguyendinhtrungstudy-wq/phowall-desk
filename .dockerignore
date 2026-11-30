@@ -1,4 +1,7 @@
-data/
+data/*
+!data/liquidity_seed.json
+!data/flow_seed.json
+!data/hormuz-seed.json
 __pycache__/
 *.pyc
 screenshots/
