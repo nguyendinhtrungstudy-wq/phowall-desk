@@ -19,6 +19,7 @@ async function fetchResearch(url, accept) {
 async function researchRequest(request, url, env) {
   const path = url.pathname;
   if (path === '/api/research/filings') return filingContext(url);
+  if (path === '/api/research/company') return companyDossier(url);
   if (path === '/api/research/macro') return macroContext();
   if (path === '/api/research/hormuz-observations') return hormuzContext();
   if (path === '/api/research/equity-feed/status') return equityFeedStatus();

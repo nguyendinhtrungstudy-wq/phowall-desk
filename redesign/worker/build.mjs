@@ -26,7 +26,7 @@ async function collect(directory, relative = '') {
 await collect('original');
 await collect('prototype');
 await mkdir('dist/server',{recursive:true});
-const research = (await Promise.all(['research','context-data','stock-stream','source-status'].map(name => readFile('worker/'+name+'.mjs','utf8')))).join('\n');
+const research = (await Promise.all(['research','context-data','company-dossier','stock-stream','source-status'].map(name => readFile('worker/'+name+'.mjs','utf8')))).join('\n');
 const newsroom = (await Promise.all(['eia','news-official','news-vi','news-preview'].map(name => readFile('worker/'+name+'.mjs','utf8')))).join('\n');
 const handler = await readFile('worker/handler.mjs','utf8');
 await writeFile('dist/server/index.js','const assets = Object.assign(Object.create(null), ' + JSON.stringify(assets) + ');\n' + research + '\n' + newsroom + '\n' + handler);

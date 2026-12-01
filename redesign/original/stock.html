@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/css/app.css"><link rel="stylesheet" href="/css/rtchart.css">
 <meta name="robots" content="noindex, nofollow">
 <link rel="stylesheet" href="/desk.css"><link rel="stylesheet" href="/daily-signal.css">
+<link rel="stylesheet" href="/company-analysis.css">
 <script src="/desk-shell.js"></script>
 </head>
 <body class="desk-interior">
@@ -18,6 +19,7 @@
 <section class="pw-card daily-call" aria-labelledby="daily-call-heading">
 <div class="daily-call-head"><h2 id="daily-call-heading">Khuyến nghị theo phiên</h2><span id="daily-session"></span></div>
 <p id="daily-action" role="status">Đang đọc dữ liệu…</p><p id="daily-summary"></p>
+<p><a href="#company-analysis">Xem phân tích chuyên sâu và bản đồ rủi ro</a></p>
 <div class="daily-lenses">
 <section id="daily-fund"><h3>Cơ bản doanh nghiệp</h3><b></b><ul></ul><small></small></section>
 <section id="daily-tech"><h3>Kỹ thuật</h3><b></b><ul></ul><small></small></section>
@@ -28,6 +30,22 @@
 <p>Cơ bản dùng kỳ báo cáo gần nhất có thể so sánh từ SEC hoặc thông cáo chính thức của doanh nghiệp. Với doanh nghiệp thông thường, mức tích cực cần doanh thu tăng từ 3%, lợi nhuận dương và giữ được mức cùng kỳ, cùng dòng tiền hoạt động dương nếu nguồn có số liệu. Với ngân hàng, hệ thống xét lợi nhuận ròng và trình bày ROE từ CNBC để tham khảo.</p>
 <p>Kỹ thuật dùng giá đóng cửa, SMA20, SMA50 và mức biến động 20 phiên. Vĩ mô dùng điều kiện tài chính chung của Mỹ so với trung bình lịch sử và biến động lợi suất 10 năm qua 20 kỳ quan sát (ngưỡng ±10 điểm cơ bản). Tác động có thể khác nhau theo ngành.</p>
 <p>Nguồn dữ liệu · <a id="daily-sec" href="https://www.sec.gov/edgar/search/" target="_blank" rel="noopener">SEC EDGAR</a> · Nasdaq/CNBC · <a href="https://fred.stlouisfed.org/series/NFCI" target="_blank" rel="noopener">Chicago Fed NFCI</a> · <a href="https://fred.stlouisfed.org/series/DGS10" target="_blank" rel="noopener">Lợi suất 10 năm</a></p></details></section>
+<details class="pw-card company-analysis" id="company-analysis">
+  <summary>Phân tích chuyên sâu</summary>
+  <p role="status" id="company-state"></p>
+  <section><h3>1. Doanh nghiệp và động lực tăng trưởng</h3><div id="company-business"></div></section>
+  <section><h3>2. Ba báo cáo tài chính</h3><div id="company-finances"></div></section>
+  <section><h3>3. Định giá</h3><div id="company-value"></div></section>
+  <section><h3>4. So sánh đối thủ</h3><p id="company-peer-scope" class="analysis-note"></p>
+    <form class="company-peer-controls" id="company-peers-form">
+      <label for="company-peers-input">Mã đối thủ</label><input class="pw-in" id="company-peers-input" autocomplete="off" placeholder="AMD, AVGO, INTC">
+      <button class="pw-btn" type="submit">So sánh</button>
+    </form>
+    <div id="company-peers" aria-live="polite"></div>
+  </section>
+  <section><h3>5. Bản đồ rủi ro</h3><div id="company-risks"></div></section>
+  <section><h3>6. Giá và khối lượng</h3><div id="company-chart"></div></section>
+</details>
 <div class="pw-card"><div class="pw-row" style="margin-bottom:8px"><span class="rt-tabs"><button type="button" id="st-tab-rt" class="is-on">Finnhub</button><button type="button" id="st-tab-tv">TradingView</button></span><a class="pw-btn" href="/charts.html">Đa biểu đồ</a></div>
 <div id="st-rt" style="height:600px;position:relative"></div><div id="st-tvwrap" hidden><span class="pw-tvb"></span><p id="st-tv-symbol" class="pw-note" hidden></p><div class="pw-tvbox" id="st-chart" style="height:560px"></div></div></div>
 <div class="pw-grid c2"><div class="pw-card"><h2>Chỉ số chính</h2><span class="pw-badge" data-badge="/api/quotes"></span><div id="st-stats"></div></div><div class="pw-card"><h2>Nhận định kỹ thuật (theo quy tắc, không phải AI)</h2><div id="st-tech"></div></div></div>
@@ -37,4 +55,5 @@
 <script src="/vendor/lightweight-charts.standalone.production.js"></script>
 <script src="/js/common.js"></script><script src="/js/charts.js"></script><script src="/js/rtchart.js"></script>
 <script src="/js/stock.js"></script><script type="module" src="/daily-signal.js"></script>
+<script type="module" src="/company-analysis.js"></script>
 </body></html>

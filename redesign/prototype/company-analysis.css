@@ -1,0 +1,16 @@
+.company-analysis { margin: 1.15rem 0 1.4rem; padding: clamp(14px, 2.4vw, 27px); }
+.company-analysis summary { cursor: pointer; font-weight: 700; }
+.company-analysis > summary { font: 600 clamp(1.35rem, 2.6vw, 1.85rem)/1.3 var(--desk-serif); }
+.company-analysis section { border-top: 1px solid var(--desk-line); margin-top: 1rem; padding-top: 1rem; }
+.company-analysis h3 { font: 600 1.32rem/1.2 var(--desk-serif); margin: 0 0 .55rem; }
+.company-analysis p { margin: .45rem 0; }
+.company-analysis .analysis-note { color: var(--desk-muted); font-size: .88rem; }
+.company-analysis .analysis-scroll { overflow: auto; margin: .7rem 0; }
+.company-analysis table { border-collapse: collapse; white-space: nowrap; width: 100%; font-variant-numeric: tabular-nums; font-size: .875rem; }
+.company-analysis th, .company-analysis td { padding: .55rem .7rem; border-bottom: 1px solid var(--desk-line); text-align: right; }
+.company-analysis th:first-child, .company-analysis td:first-child { text-align: left; }
+.company-analysis thead { color: var(--desk-muted); }
+.company-analysis li + li { margin-top: .55rem; }
+.company-peer-controls { display: flex; flex-wrap: wrap; align-items: center; column-gap: 8px; row-gap: 5px; margin: .7rem 0; }
+.company-peer-controls input { flex: 1 1 185px; max-width: 320px; min-width: 0; }
+.company-analysis .analysis-data-list { margin-block: .55rem; padding-inline-start: 1.2rem; }
