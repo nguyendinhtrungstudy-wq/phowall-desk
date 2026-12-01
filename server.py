@@ -18,6 +18,8 @@ from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from html import unescape
+from collections import OrderedDict
+from memory_cache import MemoryCache
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 PUBLIC = os.path.join(ROOT, 'public')
@@ -75,8 +77,12 @@ def _ssl_context():
 SSL_CTX = _ssl_context()
 
 # ---------------------------------------------------------------- helpers
-_cache = {}
-_cache_err = {}          # key -> timestamp of last failed refresh
+# Leave headroom for both services, network buffers and provider parsing in the 512 MiB container.
+_cache = MemoryCache(max_bytes=64 * 1024**2, max_entries=512)
+_cache_err = OrderedDict()  # key -> timestamp of last failed refresh
+MAX_REFRESH_ERRORS = 512
+MAX_UPSTREAM_BYTES = 32 * 1024**2
+_unchecked_seeds = set()
 _inflight = {}           # key -> {'ev': Event, 'err': Exception|None}
 _lock = threading.Lock()
 _tl = threading.local()
@@ -124,20 +130,9 @@ def _disk_write(key, t, v):
         pass
 
 def hydrate_persistent_cache():
-    """Load last-good snapshots from data/cache-*.json into memory (no-op if the disk was wiped)."""
+    """Load the committed default snapshots. Last-good files are read on demand."""
     if not os.path.isdir(DATA_DIR): return 0
     n = 0
-    for fn in os.listdir(DATA_DIR):
-        if not (fn.startswith('cache-') and fn.endswith('.json')): continue
-        try:
-            d = json.load(open(os.path.join(DATA_DIR, fn), encoding='utf-8'))
-            key, t, v = d['key'], d['t'], d['v']
-        except Exception:
-            continue
-        with _lock:
-            cur = _cache.get(key)
-            if cur is None or cur[0] < t:
-                _cache[key] = (t, v); n += 1
     n += _hydrate_liquidity_seed()
     n += _hydrate_flow_seed()
     n += _hydrate_json_seed('gex_seed.json', 'gex:SPY', lambda d: isinstance(d, dict) and d.get('strikes'))
@@ -175,6 +170,7 @@ def _hydrate_liquidity_seed():
         cur = _cache.get('liquidity')
         if cur is None or cur[0] < t:
             _cache['liquidity'] = (t, d)
+            _unchecked_seeds.add('liquidity')
             return 1
     return 0
 
@@ -211,6 +207,7 @@ def _hydrate_flow_seed():
             cur = _cache.get(key)
             if cur is None or (not cur[1] and rows) or cur[0] < t:
                 _cache[key] = (t, rows)
+                _unchecked_seeds.add(key)
                 n += 1
     return n
 
@@ -246,6 +243,7 @@ def _hydrate_json_seed(filename, cache_key, validate):
         cur = _cache.get(cache_key)
         if cur is None or cur[0] < t:
             _cache[cache_key] = (t, payload)
+            _unchecked_seeds.add(cache_key)
             return 1
     return 0
 
@@ -253,16 +251,25 @@ def _hydrate_json_seed(filename, cache_key, validate):
 def _cache_get(key, load_disk=False):
     with _lock:
         hit = _cache.get(key)
-    if hit is None and load_disk:
+        check_disk = load_disk and (hit is None or key in _unchecked_seeds)
+    if check_disk:
         disk = _disk_read(key)
-        if disk:
-            with _lock:
-                cur = _cache.get(key)
-                if cur is None or cur[0] < disk[0]:
-                    _cache[key] = disk; hit = disk
-                else:
-                    hit = cur
+        with _lock:
+            _unchecked_seeds.discard(key)
+            cur = _cache.get(key)
+            if disk and (cur is None or cur[0] < disk[0]):
+                _cache[key] = disk
+                hit = disk
+            else:
+                hit = cur
     return hit
+
+def _record_refresh_error(key, at):
+    _cache_err[key] = at
+    _cache_err.move_to_end(key)
+    if len(_cache_err) > MAX_REFRESH_ERRORS:
+        _cache_err.popitem(last=False)
+
 
 def _refresh_async(key, fn, persist):
     """Single-flight background (or joined) refresh. Returns the job dict."""
@@ -280,17 +287,18 @@ def _refresh_async(key, fn, persist):
                 prev = _cache.get(key)
                 # Keep last-good non-empty snapshots (e.g. options flow) instead of persisting a successful empty list
                 if (val == [] or val == {}) and prev and prev[1]:
-                    _cache_err[key] = t
+                    _record_refresh_error(key, t)
                     skip = True
                 else:
                     _cache[key] = (t, val)
+                    job['result'] = (t, val)
                     _cache_err.pop(key, None)
             if not skip and persist:
                 _disk_write(key, t, val)
         except Exception as e:
             job['err'] = e
             with _lock:
-                _cache_err[key] = time.time()
+                _record_refresh_error(key, time.time())
         finally:
             with _lock:
                 if _inflight.get(key) is job: _inflight.pop(key, None)
@@ -332,6 +340,9 @@ def cached(key, ttl, fn, persist=False, max_stale=None, bg_refresh=False, wait=N
     if wait is None: job['ev'].wait()
     else: job['ev'].wait(wait)
     hit2 = _cache_get(key, load_disk=persist)
+    result = job.get('result') if job['ev'].is_set() else None
+    if result and (hit2 is None or hit2[0] < result[0]):
+        hit2 = result
     st2 = age_state(hit2, time.time())
     if st2 in ('fresh', 'stale'):
         _note(hit2[0], st2 != 'fresh'); return hit2[1]
@@ -368,9 +379,14 @@ def http_get(url, ua=BROWSER_UA, headers=None, timeout=25, raw=False):
         req = urllib.request.Request(url, headers=h)
         try:
             with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
-                data = r.read()
+                data = r.read(MAX_UPSTREAM_BYTES + 1)
+                if len(data) > MAX_UPSTREAM_BYTES:
+                    raise ValueError('Phản hồi nguồn dữ liệu vượt quá giới hạn kích thước.')
                 if r.headers.get('Content-Encoding') == 'gzip':
-                    data = gzip.decompress(data)
+                    with gzip.GzipFile(fileobj=io.BytesIO(data)) as compressed:
+                        data = compressed.read(MAX_UPSTREAM_BYTES + 1)
+                    if len(data) > MAX_UPSTREAM_BYTES:
+                        raise ValueError('Phản hồi giải nén vượt quá giới hạn kích thước.')
             return data if raw else data.decode('utf-8', 'replace')
         except urllib.error.HTTPError as e:
             last = e
@@ -2393,11 +2409,11 @@ def _quote_batches(symbols, size=60):
     return out
 
 DMA_STATE = {'ready': 0, 'total': 0, 'running': False, 'date': None, 'data': {}}
+_dma_lock = threading.Lock()
 def _dma_path(): return os.path.join(ROOT, 'data', 'dma.json')
 
 def dma_worker(symbols):
-    if DMA_STATE['running']: return
-    DMA_STATE['running'] = True; DMA_STATE['total'] = len(symbols)
+    DMA_STATE['total'] = len(symbols)
     from concurrent.futures import ThreadPoolExecutor
     today = datetime.now().strftime('%Y-%m-%d')
     def one(s):
@@ -2416,7 +2432,8 @@ def dma_worker(symbols):
             DMA_STATE['data'] = data; DMA_STATE['date'] = today
             with open(_dma_path(), 'w') as f: json.dump({'date': today, 'data': data}, f)
     finally:
-        DMA_STATE['running'] = False
+        with _dma_lock:
+            DMA_STATE['running'] = False
 
 def dma_data(symbols):
     today = datetime.now().strftime('%Y-%m-%d')
@@ -2424,8 +2441,14 @@ def dma_data(symbols):
         try:
             j = json.load(open(_dma_path())); DMA_STATE['data'] = j['data']; DMA_STATE['date'] = j['date']
         except Exception: pass
-    if DMA_STATE['date'] != today and not DMA_STATE['running']:
-        threading.Thread(target=dma_worker, args=(symbols,), daemon=True).start()
+    with _dma_lock:
+        if DMA_STATE['date'] != today and not DMA_STATE['running']:
+            DMA_STATE['running'] = True
+            try:
+                threading.Thread(target=dma_worker, args=(symbols,), daemon=True).start()
+            except RuntimeError:
+                DMA_STATE['running'] = False
+                raise
     return DMA_STATE['data'], DMA_STATE['date']
 
 def compute_internals():
@@ -2519,7 +2542,7 @@ def _market_open(d):
     return st.get('REG_MKT', 0) / tot > 0.5
 
 def sample_internals():
-    d = compute_internals()
+    d = cached('internals', 20, compute_internals, persist=True, max_stale=7 * 86400, wait=8)
     lt = d.get('latestQuoteTime') or ''
     day = lt[:10] if lt else datetime.now().strftime('%Y-%m-%d')
     opened = _market_open(d)
@@ -2536,7 +2559,11 @@ def sample_internals():
 def sampler_loop():
     time.sleep(3)
     while True:
-        try: sample_internals()
+        try:
+            now = datetime.now(timezone.utc)
+            has_sample = any(name.startswith('internals-') for name in os.listdir(DATA_DIR))
+            if not has_sample or is_regular_session(now.timestamp()):
+                sample_internals()
         except Exception as e:
             if os.environ.get('VERBOSE'): print('sampler error', e)
         time.sleep(60)
@@ -3597,7 +3624,9 @@ def api(path, q):
         return cached('er:' + g('symbol', 'NVDA').upper(), 900, lambda: er_analysis(g('symbol', 'NVDA')),
                       persist=True, max_stale=6 * 3600, bg_refresh=True, wait=10)
     if path == '/api/status':
-        return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': len(_cache), 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}, 'live': live_status()}
+        with _lock:
+            cache_entries, cache_bytes = len(_cache), _cache.bytes_used
+        return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': cache_entries, 'cacheBytes': cache_bytes, 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}, 'live': live_status()}
     if path == '/api/hormuz':
         from hormuz import get_hormuz
         return get_hormuz()

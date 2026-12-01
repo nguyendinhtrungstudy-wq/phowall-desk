@@ -14,6 +14,6 @@ WORKDIR /app
 COPY . .
 COPY --from=frontend /build/dist /app/redesign/dist
 COPY --from=frontend /build/node_modules /app/redesign/node_modules
-ENV HOST=0.0.0.0
+ENV HOST=0.0.0.0 MALLOC_ARENA_MAX=2
 EXPOSE 8080
 CMD ["node", "redesign/worker/production.mjs"]
