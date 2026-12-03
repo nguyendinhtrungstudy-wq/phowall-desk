@@ -136,7 +136,7 @@ def hydrate_persistent_cache():
     n += _hydrate_liquidity_seed()
     n += _hydrate_flow_seed()
     n += _hydrate_json_seed('gex_seed.json', 'gex:SPY', lambda d: isinstance(d, dict) and d.get('strikes'))
-    n += _hydrate_gex_snapshots()
+    # data/gex/<SYM>.json is loaded on demand in _gex_last_good (keeps Render memory small).
     n += _hydrate_json_seed('rrg_seed.json', 'rrg:' + ','.join(SECTORS), lambda d: isinstance(d, dict) and d.get('series'))
     n += _hydrate_json_seed('screener_seed.json', 'screener:all', lambda d: isinstance(d, list) and len(d) >= 20)
     n += _hydrate_json_seed('internals_seed.json', 'internals', lambda d: isinstance(d, dict) and d.get('universe'))
@@ -928,7 +928,7 @@ def nasdaq(path, timeout=25):
 
 def asset_class(sym):
     # etf list used by the tools; everything else = stocks
-    etfs = {'SPY','QQQ','IWM','DIA','XLK','XLF','XLE','XLV','XLY','XLP','XLI','XLB','XLU','XLRE','XLC','SMH','GLD','TLT','ARKK','VTI','VOO','IVV','SOXX','XBI','KRE','USO','SLV','HYG','LQD','EEM','EFA','VXX','TQQQ','SQQQ','SPXL','SOXL','IBIT'}
+    etfs = {'SPY','QQQ','IWM','DIA','XLK','XLF','XLE','XLV','XLY','XLP','XLI','XLB','XLU','XLRE','XLC','SMH','GLD','TLT','ARKK','VTI','VOO','IVV','SOXX','XBI','KRE','USO','SLV','HYG','LQD','EEM','EFA','VXX','UVXY','TQQQ','SQQQ','SPXL','SPXU','SOXL','SOXS','UPRO','SH','PSQ','IBIT','BITO','MAGS','GDX','UNG'}
     return 'etf' if sym.upper() in etfs else 'stocks'
 
 def _history_rows(raw, sym=None):
@@ -1768,10 +1768,12 @@ def _gex_stamp(d, ts, stale=False):
     return out
 
 GEX_WATCHLIST = (
-    'SPY', 'QQQ', 'IWM', 'DIA',
-    'NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMZN', 'META', 'GOOGL', 'AMD',
+    'SPY', 'QQQ', 'IWM', 'DIA', 'VOO',
+    'NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMZN', 'META', 'GOOGL', 'GOOG', 'AMD',
     'AVGO', 'PLTR', 'NFLX', 'INTC', 'MU', 'COIN', 'ARM', 'SMCI',
-    'BABA', 'JPM', 'XOM', 'GLD', 'TLT',
+    'BABA', 'JPM', 'XOM', 'JNJ', 'UNH', 'V', 'MA', 'COST',
+    'GLD', 'TLT', 'IBIT', 'TQQQ', 'SOXL',
+    'SNOW', 'UBER', 'CRWD', 'SHOP',
 )
 _GEX_TICKER_RE = re.compile(r'^[A-Z][A-Z0-9.\-]{0,9}$')
 _GEX_SNAPSHOT_DIR = os.path.join(DATA_DIR, 'gex')
@@ -1839,27 +1841,8 @@ def _load_gex_file(sym):
 
 
 def _hydrate_gex_snapshots():
-    if not os.path.isdir(_GEX_SNAPSHOT_DIR):
-        return 0
-    n = 0
-    try:
-        names = os.listdir(_GEX_SNAPSHOT_DIR)
-    except Exception:
-        return 0
-    for name in names:
-        if not name.endswith('.json'):
-            continue
-        parsed = _load_gex_file(name[:-5])
-        if not parsed:
-            continue
-        t, payload = parsed
-        key = 'gex:' + (payload.get('symbol') or name[:-5]).upper()
-        with _lock:
-            cur = _cache.get(key)
-            if cur is None or cur[0] < t:
-                _cache[key] = (t, payload)
-                n += 1
-    return n
+    """Intentionally a no-op: snapshots are lazy-loaded per symbol."""
+    return 0
 
 
 def _load_gex_seed(sym):
@@ -2003,20 +1986,18 @@ def get_gex(sym='SPY'):
             if cur is None or cur[0] <= t:
                 _cache[key] = (t, payload)
         last = (t, payload)
-        # A recent Actions snapshot is better than a live fetch from a blocked Render IP.
-        if time.time() - t < 1800:
-            stale = time.time() - t > 600
-            if stale:
-                _note(t, True)
-            return _gex_stamp(payload, t, stale=stale)
+    # Prefer a committed/lazy snapshot over a live fetch from a blocked Render IP.
+    if last and last[1].get('strikes'):
+        t, payload = last
+        stale = time.time() - t > 600
+        if stale:
+            _note(t, True)
+        return _gex_stamp(payload, t, stale=stale)
     def go():
         return compute_gex(sym)
     try:
         d = cached(key, 600, go, persist=True, max_stale=-1, bg_refresh=True, wait=2)
     except Exception as e:
-        if last:
-            _note(last[0], True)
-            return _gex_stamp(last[1], last[0], stale=True)
         return _gex_unavailable(sym, e, queued=True)
     if isinstance(d, dict) and d.get('strikes'):
         hit = _cache_get(key, load_disk=True)
@@ -2025,9 +2006,6 @@ def get_gex(sym='SPY'):
             _note(hit[0], True)
             return _gex_stamp(d, hit[0], stale=True)
         return d
-    if last:
-        _note(last[0], True)
-        return _gex_stamp(last[1], last[0], stale=True)
     return _gex_unavailable(sym, queued=True)
 
 

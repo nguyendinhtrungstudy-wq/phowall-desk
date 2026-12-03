@@ -1,56 +1,105 @@
 #!/usr/bin/env python3
-"""Fetch free option chains from the GitHub Actions runner and write data/gex/<SYM>.json.
+"""Build GEX snapshots for the S&P 500, Nasdaq-100, and major ETFs.
 
-Intended to run on a schedule during US market hours. The Render host cannot
-reach Yahoo or Nasdaq option chains (429 / 403). Snapshots written here are
-committed to the repo; the live server reads data/gex/*.json and, when
-configured, pulls the same files from GitHub so a new deploy is not required
-for every refresh.
+GitHub Actions runners can reach the Nasdaq option chain; the Render host cannot.
+Shard jobs write JSON under --out-dir; a final merge job copies only changed
+files into data/gex/ and makes a single commit.
 
-Stdlib only. Imports compute_gex from server.py without starting the HTTP server.
+Stdlib only. Import of server.py is deferred and argv-safe.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
 from datetime import datetime, timezone
 
-WATCHLIST = (
-    'SPY', 'QQQ', 'IWM', 'DIA',
-    'NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMZN', 'META', 'GOOGL', 'AMD',
-    'AVGO', 'PLTR', 'NFLX', 'INTC', 'MU', 'COIN', 'ARM', 'SMCI',
-    'BABA', 'JPM', 'XOM', 'GLD', 'TLT',
-)
-MAX_RUN_SYMBOLS = 50
-PAUSE_S = 3.0
-WANTED_URL = os.environ.get('GEX_WANTED_URL', 'https://elevategears.com/api/gex/wanted').strip()
 ROOT = os.path.dirname(os.path.abspath(__file__))
-OUT_DIR = os.path.join(ROOT, 'data', 'gex')
+DATA_DIR = os.path.join(ROOT, 'data')
+DEFAULT_DEST = os.path.join(DATA_DIR, 'gex')
+WANTED_URL = os.environ.get('GEX_WANTED_URL', 'https://elevategears.com/api/gex/wanted').strip()
+PAUSE_S = float(os.environ.get('GEX_PAUSE_S', '2.0'))
+SYMBOL_TIMEOUT_S = int(os.environ.get('GEX_SYMBOL_TIMEOUT', '40'))
+REST_BUCKETS = 3
+MAX_WANTED = 80
+
+# Refreshed every 20 minutes during US hours.
+PRIORITY = (
+    'SPY', 'QQQ', 'IWM', 'DIA', 'VOO',
+    'NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMZN', 'META', 'GOOGL', 'GOOG', 'AMD',
+    'AVGO', 'PLTR', 'NFLX', 'INTC', 'MU', 'COIN', 'ARM', 'SMCI',
+    'BABA', 'JPM', 'XOM', 'JNJ', 'UNH', 'V', 'MA', 'COST',
+    'GLD', 'TLT', 'IBIT', 'TQQQ', 'SOXL',
+    'SNOW', 'UBER', 'CRWD', 'SHOP',
+)
+
+# Optionable ETFs and liquid names that may be missing from the committed index lists.
+POPULAR_ETFS = (
+    'SPY', 'QQQ', 'IWM', 'DIA', 'VOO', 'IVV', 'VTI',
+    'XLK', 'XLF', 'XLE', 'XLV', 'XLY', 'XLP', 'XLI', 'XLB', 'XLU', 'XLRE', 'XLC',
+    'SMH', 'SOXX', 'XBI', 'KRE', 'ARKK',
+    'GLD', 'SLV', 'GDX', 'USO', 'UNG', 'TLT', 'HYG', 'LQD',
+    'EEM', 'EFA', 'VXX', 'UVXY',
+    'TQQQ', 'SQQQ', 'SOXL', 'SOXS', 'SPXL', 'SPXU', 'UPRO', 'SH', 'PSQ',
+    'IBIT', 'BITO', 'MAGS',
+)
+POPULAR_EXTRAS = (
+    'SNOW', 'BABA', 'BRK.B', 'BF.B', 'GFS',
+    'SOFI', 'RIVN', 'LCID', 'NIO', 'SNAP', 'PINS', 'RBLX', 'DKNG',
+    'HOOD', 'ARM', 'SMCI', 'COIN', 'MSTR', 'MARA',
+)
 
 
-def _in_us_hours():
-    now = datetime.now(timezone.utc)
-    if now.weekday() >= 5:
-        return False
-    # Covers both EST and EDT regular hours, plus a short post-close window for OI.
-    return 13 <= now.hour <= 21
+def _norm_sym(value):
+    s = str(value or '').strip().upper()
+    if not s or len(s) > 10 or not s[0].isalpha():
+        return None
+    if any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-' for c in s):
+        return None
+    return s
 
 
-def _import_server():
-    # server.py does PORT = int(sys.argv[1]) when an extra arg is present.
-    saved = sys.argv
-    sys.argv = [saved[0]]
-    os.environ.setdefault('NO_SAMPLER', '1')
-    os.environ.setdefault('NO_WARMER', '1')
-    if ROOT not in sys.path:
-        sys.path.insert(0, ROOT)
-    import server
-    sys.argv = saved
-    return server
+def _uniq(values):
+    out = []
+    seen = set()
+    for raw in values:
+        s = _norm_sym(raw)
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+def _load_index_symbols():
+    symbols = []
+    sp_path = os.path.join(DATA_DIR, 'sp500.json')
+    ndx_path = os.path.join(DATA_DIR, 'ndx.json')
+    try:
+        data = json.load(open(sp_path, encoding='utf-8'))
+        rows = data.get('rows') if isinstance(data, dict) else data
+        for row in rows or []:
+            if isinstance(row, dict):
+                symbols.append(row.get('s') or row.get('symbol') or row.get('ticker'))
+            else:
+                symbols.append(row)
+    except Exception as e:
+        print('sp500 list skipped:', type(e).__name__, e)
+    try:
+        data = json.load(open(ndx_path, encoding='utf-8'))
+        rows = data.get('rows') if isinstance(data, dict) else data
+        for row in rows or []:
+            if isinstance(row, dict):
+                symbols.append(row.get('s') or row.get('symbol') or row.get('ticker'))
+            else:
+                symbols.append(row)
+    except Exception as e:
+        print('ndx list skipped:', type(e).__name__, e)
+    return symbols
 
 
 def _wanted_symbols():
@@ -67,37 +116,91 @@ def _wanted_symbols():
     except Exception as e:
         print('wanted list skipped:', type(e).__name__, e)
         return []
-    out = []
-    for key in ('requested', 'symbols'):
-        rows = data.get(key) if isinstance(data, dict) else None
-        if isinstance(rows, list):
-            out.extend(rows)
-            if key == 'requested':
-                break
-    return out
+    rows = []
+    if isinstance(data, dict):
+        rows = data.get('requested') or []
+    return _uniq(rows)[:MAX_WANTED]
 
 
-def _norm_sym(value):
-    s = str(value or '').strip().upper()
-    if not s or len(s) > 10:
+def universe_symbols():
+    return _uniq(list(PRIORITY) + list(POPULAR_ETFS) + list(POPULAR_EXTRAS) + _load_index_symbols())
+
+
+def _in_us_hours(now=None):
+    now = now or datetime.now(timezone.utc)
+    if now.weekday() >= 5:
+        return False
+    return 13 <= now.hour <= 21
+
+
+def _resolve_mode(explicit):
+    mode = (explicit or os.environ.get('GEX_MODE') or '').strip().lower()
+    if mode in ('full', 'rotate', 'priority'):
+        return mode
+    now = datetime.now(timezone.utc)
+    event = os.environ.get('GITHUB_EVENT_NAME', '')
+    if event == 'workflow_dispatch':
+        return 'full'
+    if event == 'schedule' and now.hour == 21:
+        return 'full'
+    return 'rotate'
+
+
+def _rest_slot(now=None):
+    now = now or datetime.now(timezone.utc)
+    return (now.minute // 20) % REST_BUCKETS
+
+
+def symbols_for_run(mode, wanted=None):
+    universe = universe_symbols()
+    priority = _uniq(list(PRIORITY) + (wanted or []))
+    pri_set = set(priority)
+    rest = [s for s in universe if s not in pri_set]
+    if mode == 'priority':
+        selected = priority
+    elif mode == 'rotate':
+        slot = _rest_slot()
+        selected = _uniq(priority + [s for i, s in enumerate(rest) if i % REST_BUCKETS == slot])
+        print('rotate slot', slot, 'of', REST_BUCKETS, 'rest in this slot', len(selected) - len(priority))
+    else:
+        selected = _uniq(priority + rest)
+    return selected, universe, priority
+
+
+def shard_slice(symbols, shard, shards):
+    shard = max(0, int(shard))
+    shards = max(1, int(shards))
+    if shard >= shards:
+        return []
+    return [s for i, s in enumerate(symbols) if i % shards == shard]
+
+
+def _core_payload(data):
+    if not isinstance(data, dict):
         return None
-    if not s[0].isalpha():
-        return None
-    if any(c not in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-' for c in s):
-        return None
-    return s
+    skip = {'asOf', 'asof', 'snapshotOrigin'}
+    return {k: data[k] for k in data if k not in skip}
 
 
-def symbols_to_fetch():
-    seen = []
-    for src in (WATCHLIST, _wanted_symbols()):
-        for raw in src:
-            s = _norm_sym(raw)
-            if s and s not in seen:
-                seen.append(s)
-            if len(seen) >= MAX_RUN_SYMBOLS:
-                return seen
-    return seen
+def _write_json(path, data):
+    os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
+    tmp = path + '.tmp'
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f, ensure_ascii=False, separators=(',', ':'))
+        f.write('\n')
+    os.replace(tmp, path)
+
+
+def _import_server():
+    saved = sys.argv
+    sys.argv = [saved[0]]
+    os.environ.setdefault('NO_SAMPLER', '1')
+    os.environ.setdefault('NO_WARMER', '1')
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    import server
+    sys.argv = saved
+    return server
 
 
 def _reset_yahoo(server):
@@ -109,8 +212,14 @@ def _reset_yahoo(server):
         pass
 
 
-def _write_snapshot(sym, payload):
-    os.makedirs(OUT_DIR, exist_ok=True)
+def _compute_gex(server, sym):
+    def job():
+        return server.compute_gex(sym, wait=max(15, SYMBOL_TIMEOUT_S - 5))
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(job).result(timeout=SYMBOL_TIMEOUT_S)
+
+
+def _write_snapshot(out_dir, sym, payload):
     now = datetime.now(timezone.utc)
     out = dict(payload)
     out['symbol'] = sym
@@ -118,70 +227,136 @@ def _write_snapshot(sym, payload):
     if not out.get('asOf'):
         out['asOf'] = now.strftime('%Y-%m-%dT%H:%M:%SZ')
     out['snapshotOrigin'] = 'github-actions'
-    path = os.path.join(OUT_DIR, sym + '.json')
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(out, f, ensure_ascii=False, separators=(',', ':'))
-        f.write('\n')
-    os.replace(tmp, path)
+    path = os.path.join(out_dir, sym + '.json')
+    _write_json(path, out)
     return path
 
 
-def main():
+def merge_snapshots(src, dest):
+    src = os.path.abspath(src)
+    dest = os.path.abspath(dest)
+    os.makedirs(dest, exist_ok=True)
+    copied = skipped = invalid = 0
+    failed_total = ok_total = 0
+    rate_limited = False
+    names = []
+    for dirpath, _, files in os.walk(src):
+        for name in files:
+            names.append(os.path.join(dirpath, name))
+    names.sort()
+    for path in names:
+        base = os.path.basename(path)
+        if base.startswith('_stats') and base.endswith('.json'):
+            try:
+                stats = json.load(open(path, encoding='utf-8'))
+                ok_total += int(stats.get('ok') or 0)
+                failed_total += int(stats.get('failed') or 0)
+                rate_limited = rate_limited or bool(stats.get('rateLimited'))
+            except Exception:
+                pass
+            continue
+        if not base.endswith('.json') or base.startswith('_'):
+            continue
+        try:
+            data = json.load(open(path, encoding='utf-8'))
+        except Exception:
+            invalid += 1
+            continue
+        if not (isinstance(data, dict) and data.get('strikes')):
+            invalid += 1
+            continue
+        target = os.path.join(dest, base)
+        existing = None
+        if os.path.isfile(target):
+            try:
+                existing = json.load(open(target, encoding='utf-8'))
+            except Exception:
+                existing = None
+        if existing is not None and _core_payload(existing) == _core_payload(data):
+            skipped += 1
+            continue
+        _write_json(target, data)
+        copied += 1
+    print('merge copied=%s skipped=%s invalid=%s shard_ok=%s shard_failed=%s rate_limited=%s' % (
+        copied, skipped, invalid, ok_total, failed_total, rate_limited))
+    return 0
+
+
+def run_shard(args):
     event = os.environ.get('GITHUB_EVENT_NAME', '')
     force = os.environ.get('GEX_FORCE', '').strip() in ('1', 'true', 'yes')
+    mode = _resolve_mode(args.mode)
     if event == 'schedule' and not force and not _in_us_hours():
         print('outside US-hours window; skipping scheduled run')
         return 0
 
-    server = _import_server()
-    symbols = symbols_to_fetch()
-    print('refreshing', len(symbols), 'symbols:', ','.join(symbols))
+    wanted = _wanted_symbols()
+    selected, universe, priority = symbols_for_run(mode, wanted)
+    mine = shard_slice(selected, args.shard, args.shards)
+    out_dir = os.path.abspath(args.out_dir or DEFAULT_DEST)
+    os.makedirs(out_dir, exist_ok=True)
+    print('mode=%s universe=%s selected=%s shard=%s/%s this_shard=%s wanted=%s' % (
+        mode, len(universe), len(selected), args.shard, args.shards, len(mine), ','.join(wanted) or '-'))
+    print('symbols:', ','.join(mine))
 
-    ok, failed, consecutive_429 = 0, 0, 0
-    for i, sym in enumerate(symbols):
+    stagger = max(0, int(args.shard)) * int(os.environ.get('GEX_STAGGER_S', '4'))
+    if stagger:
+        print('stagger', stagger, 's')
+        time.sleep(stagger)
+
+    server = _import_server()
+    ok = failed = consecutive_429 = 0
+    failed_syms = []
+    rate_limited = False
+    for i, sym in enumerate(mine):
         if i:
             time.sleep(PAUSE_S)
         try:
-            data = server.compute_gex(sym, wait=90)
+            data = _compute_gex(server, sym)
             if not (isinstance(data, dict) and data.get('strikes')):
                 raise RuntimeError('empty GEX payload')
-            path = _write_snapshot(sym, data)
-            n = len(data.get('strikes') or [])
-            print('ok', sym, n, 'strikes', 'source=', data.get('source'), '->', path)
+            path = _write_snapshot(out_dir, sym, data)
+            print('ok', sym, len(data.get('strikes') or []), 'strikes', 'source=', data.get('source'), '->', path)
             ok += 1
             consecutive_429 = 0
         except Exception as e:
             msg = str(e)
-            print('fail', sym, type(e).__name__, msg)
+            kind = type(e).__name__
+            print('fail', sym, kind, msg)
             failed += 1
-            if 'LoadingError' in type(e).__name__ or 'Đang tải' in msg:
-                time.sleep(8)
+            failed_syms.append(sym)
+            if isinstance(e, FuturesTimeout) or 'Timeout' in kind:
+                continue
+            if 'LoadingError' in kind or 'Đang tải' in msg:
+                time.sleep(6)
                 try:
-                    data = server.compute_gex(sym, wait=90)
+                    data = _compute_gex(server, sym)
                     if isinstance(data, dict) and data.get('strikes'):
-                        path = _write_snapshot(sym, data)
+                        path = _write_snapshot(out_dir, sym, data)
                         print('ok-retry', sym, len(data.get('strikes') or []), '->', path)
                         ok += 1
                         failed -= 1
+                        failed_syms.pop()
                         consecutive_429 = 0
                         continue
                 except Exception as e2:
                     print('retry-fail', sym, type(e2).__name__, e2)
                     msg = str(e2)
             if '429' in msg:
+                rate_limited = True
                 consecutive_429 += 1
                 wait = 25 if consecutive_429 == 1 else 20
                 print('429 backoff', wait, 's')
                 time.sleep(wait)
                 _reset_yahoo(server)
                 try:
-                    data = server.compute_gex(sym, wait=90)
+                    data = _compute_gex(server, sym)
                     if isinstance(data, dict) and data.get('strikes'):
-                        path = _write_snapshot(sym, data)
+                        path = _write_snapshot(out_dir, sym, data)
                         print('ok-retry', sym, len(data.get('strikes') or []), '->', path)
                         ok += 1
                         failed -= 1
+                        failed_syms.pop()
                         consecutive_429 = 0
                         continue
                 except Exception as e2:
@@ -189,14 +364,50 @@ def main():
                     if '429' in str(e2):
                         consecutive_429 += 1
                 if consecutive_429 >= 3:
-                    print('stopping after repeated 429s; keeping existing snapshots')
+                    print('stopping shard after repeated 429s; keeping snapshots already written')
                     break
             else:
                 consecutive_429 = 0
 
-    print('done ok=%s failed=%s' % (ok, failed))
-    # Do not fail the job solely because some symbols were blocked; commit any wins.
+    stats = {
+        'shard': int(args.shard),
+        'shards': int(args.shards),
+        'mode': mode,
+        'ok': ok,
+        'failed': failed,
+        'failedSymbols': failed_syms,
+        'rateLimited': rate_limited,
+        'selected': len(selected),
+        'universe': len(universe),
+        'asOf': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    }
+    _write_json(os.path.join(out_dir, '_stats-%s.json' % args.shard), stats)
+    print('done ok=%s failed=%s rate_limited=%s' % (ok, failed, rate_limited))
     return 0
+
+
+def _parse():
+    p = argparse.ArgumentParser(description='Refresh or merge GEX snapshots')
+    p.add_argument('--shard', type=int, default=int(os.environ.get('GEX_SHARD', '0')))
+    p.add_argument('--shards', type=int, default=int(os.environ.get('GEX_SHARDS', '1')))
+    p.add_argument('--mode', default=os.environ.get('GEX_MODE', ''))
+    p.add_argument('--out-dir', default='')
+    p.add_argument('--merge', default='', help='Directory of shard artifacts to merge')
+    p.add_argument('--dest', default=DEFAULT_DEST, help='data/gex destination for --merge')
+    p.add_argument('--list-universe', action='store_true')
+    return p.parse_args()
+
+
+def main():
+    args = _parse()
+    if args.list_universe:
+        selected, universe, priority = symbols_for_run('full', [])
+        print('universe', len(universe), 'priority', len(priority))
+        print(','.join(universe))
+        return 0
+    if args.merge:
+        return merge_snapshots(args.merge, args.dest or DEFAULT_DEST)
+    return run_shard(args)
 
 
 if __name__ == '__main__':

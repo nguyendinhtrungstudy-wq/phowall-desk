@@ -2,36 +2,83 @@ name: Refresh GEX snapshots
 
 on:
   schedule:
-    # Every 20 minutes, 13:07-21:47 UTC on weekdays (covers US regular hours in EST and EDT, plus a short post-close window).
-    - cron: "7,27,47 13-21 * * 1-5"
+    # Every 20 minutes during US regular hours (EST and EDT). Priority names every run; the rest rotate across 60-minute cycles.
+    - cron: "7,27,47 13-20 * * 1-5"
+    # One after-close full refresh so end-of-day open interest is captured.
+    - cron: "15 21 * * 1-5"
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "full = every symbol; rotate = priority plus one rest bucket; priority = liquid names only"
+        type: choice
+        options: [full, rotate, priority]
+        default: full
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: gex-refresh
   cancel-in-progress: false
 
 jobs:
-  refresh:
+  fetch:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Fetch option chains and write snapshots
+      - name: Fetch option chains for this shard
         env:
           GEX_WANTED_URL: https://elevategears.com/api/gex/wanted
-        run: python3 gex_refresh.py
+          GEX_MODE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.mode || '' }}
+        run: python3 gex_refresh.py --shard ${{ matrix.shard }} --shards 10 --out-dir artifacts/gex
+
+      - name: Upload shard artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gex-shard-${{ matrix.shard }}
+          path: artifacts/gex/
+          if-no-files-found: warn
+          retention-days: 1
+
+  merge:
+    needs: fetch
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: gex-shard-*
+          path: artifacts/incoming
+          merge-multiple: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Merge changed snapshots
+        run: python3 gex_refresh.py --merge artifacts/incoming --dest data/gex
 
       - name: Commit and push snapshots
         run: |
