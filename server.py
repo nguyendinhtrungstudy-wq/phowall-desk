@@ -270,7 +270,6 @@ def _record_refresh_error(key, at):
     if len(_cache_err) > MAX_REFRESH_ERRORS:
         _cache_err.popitem(last=False)
 
-
 def _refresh_async(key, fn, persist):
     """Single-flight background (or joined) refresh. Returns the job dict."""
     with _lock:
@@ -1412,10 +1411,43 @@ def bs_gamma(S, K, T, sig):
     d1 = (math.log(S / K) + (R_RATE + 0.5 * sig * sig) * T) / (sig * math.sqrt(T))
     return norm_pdf(d1) / (S * sig * math.sqrt(T))
 
+
 _yahoo_lock = threading.Lock()
 _yahoo_opener = None
 _yahoo_crumb = None
 _yahoo_crumb_t = 0.0
+_yahoo_ua_i = 0
+_yahoo_opt_skip_until = 0.0
+_yahoo_opt_backoff = 8
+_YAHOO_OPT_UAS = (
+    BROWSER_UA,
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15',
+    'PhoWallDesk/1.0 (+https://elevategears.com)',
+)
+_YAHOO_OPT_HOSTS = (
+    'https://query1.finance.yahoo.com',
+    'https://query2.finance.yahoo.com',
+)
+
+def _yahoo_ua():
+    return _YAHOO_OPT_UAS[_yahoo_ua_i % len(_YAHOO_OPT_UAS)]
+
+def yahoo_options_blocked():
+    return time.time() < _yahoo_opt_skip_until
+
+def _yahoo_options_backoff():
+    global _yahoo_opt_skip_until, _yahoo_opt_backoff, _yahoo_ua_i
+    with _yahoo_lock:
+        _yahoo_opt_backoff = min(600, max(8, int(_yahoo_opt_backoff * 2)))
+        _yahoo_opt_skip_until = time.time() + _yahoo_opt_backoff
+        _yahoo_ua_i += 1
+        return _yahoo_opt_backoff
+
+def _yahoo_options_ok():
+    global _yahoo_opt_backoff
+    with _yahoo_lock:
+        _yahoo_opt_backoff = 8
 
 def _yahoo_client(force=False):
     """Browser-like Yahoo session (cookies + crumb). Nasdaq often 403s Render IPs; this is the fallback."""
@@ -1428,7 +1460,8 @@ def _yahoo_client(force=False):
             urllib.request.HTTPSHandler(context=SSL_CTX),
             urllib.request.HTTPCookieProcessor(cj),
         )
-        h = {'User-Agent': BROWSER_UA, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+        ua = _yahoo_ua()
+        h = {'User-Agent': ua, 'Accept': 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
              'Accept-Language': 'en-US,en;q=0.9'}
         req = urllib.request.Request('https://finance.yahoo.com/quote/SPY/options', headers=h)
         with opener.open(req, timeout=20) as r:
@@ -1442,34 +1475,65 @@ def _yahoo_client(force=False):
         return _yahoo_opener, _yahoo_crumb
 
 def _yahoo_json(url):
-    def once(opener, crumb):
-        sep = '&' if '?' in url else '?'
-        full = url + sep + 'crumb=' + urllib.parse.quote(crumb)
-        req = urllib.request.Request(full, headers={'User-Agent': BROWSER_UA, 'Accept': 'application/json'})
+    def once(opener, crumb, dest):
+        sep = '&' if '?' in dest else '?'
+        full = dest + sep + 'crumb=' + urllib.parse.quote(crumb)
+        req = urllib.request.Request(full, headers={'User-Agent': _yahoo_ua(), 'Accept': 'application/json'})
         with opener.open(req, timeout=25) as r:
-            raw = r.read()
+            raw = r.read(MAX_UPSTREAM_BYTES + 1)
+            if len(raw) > MAX_UPSTREAM_BYTES:
+                raise ValueError('Yahoo options response too large')
             if r.headers.get('Content-Encoding') == 'gzip':
-                raw = gzip.decompress(raw)
+                with gzip.GzipFile(fileobj=io.BytesIO(raw)) as compressed:
+                    raw = compressed.read(MAX_UPSTREAM_BYTES + 1)
+                if len(raw) > MAX_UPSTREAM_BYTES:
+                    raise ValueError('Yahoo options response too large')
             return json.loads(raw.decode('utf-8', 'replace'))
+    last = None
+    hosts = _YAHOO_OPT_HOSTS
+    # If a full URL was passed, also try the alternate host.
+    paths = [url]
+    for a, b in (('query1.finance.yahoo.com', 'query2.finance.yahoo.com'),
+                 ('query2.finance.yahoo.com', 'query1.finance.yahoo.com')):
+        if a in url:
+            paths.append(url.replace(a, b, 1))
+            break
     opener, crumb = _yahoo_client()
-    try:
-        return once(opener, crumb)
-    except urllib.error.HTTPError as e:
-        if e.code not in (401, 403):
-            raise
-        opener, crumb = _yahoo_client(force=True)
-        return once(opener, crumb)
+    for dest in paths:
+        try:
+            data = once(opener, crumb, dest)
+            _yahoo_options_ok()
+            return data
+        except urllib.error.HTTPError as e:
+            last = e
+            if e.code == 429:
+                _yahoo_options_backoff()
+                raise
+            if e.code in (401, 403):
+                try:
+                    opener, crumb = _yahoo_client(force=True)
+                    data = once(opener, crumb, dest)
+                    _yahoo_options_ok()
+                    return data
+                except urllib.error.HTTPError as e2:
+                    last = e2
+                    if e2.code == 429:
+                        _yahoo_options_backoff()
+                        raise
+                    continue
+            continue
+        except Exception as e:
+            last = e
+            continue
+    if last:
+        raise last
+    raise RuntimeError('Yahoo options failed')
 
 def _opt_side(o):
-    return {'last': num(o.get('lastPrice')), 'bid': num(o.get('bid')), 'ask': num(o.get('ask')),
-            'vol': num(o.get('volume'), 0) or 0, 'oi': num(o.get('openInterest'), 0) or 0}
+    return {'last': num(o.get('lastPrice') or o.get('last')), 'bid': num(o.get('bid')), 'ask': num(o.get('ask')),
+            'vol': num(o.get('volume') or o.get('vol'), 0) or 0, 'oi': num(o.get('openInterest') or o.get('oi') or o.get('openinterest'), 0) or 0}
 
-def _chain_from_yahoo(sym, max_days=60):
-    sym = sym.upper()
-    d = _yahoo_json('https://query1.finance.yahoo.com/v7/finance/options/' + urllib.parse.quote(sym))
-    res = ((d.get('optionChain') or {}).get('result') or [None])[0]
-    if not res:
-        raise RuntimeError('Yahoo options empty')
+def _ingest_yahoo_chain(res, max_days=60):
     quote = res.get('quote') or {}
     spot = num(quote.get('regularMarketPrice') or quote.get('postMarketPrice') or quote.get('preMarketPrice'))
     today = datetime.now().date()
@@ -1500,9 +1564,22 @@ def _chain_from_yahoo(sym, max_days=60):
     for block in res.get('options') or []:
         ingest(block)
     have = {int(b.get('expirationDate')) for b in (res.get('options') or []) if b.get('expirationDate') is not None}
+    return spot, exps, by_k, have, ingest
+
+def _chain_from_yahoo(sym, max_days=60):
+    if yahoo_options_blocked():
+        raise RuntimeError('Yahoo options temporarily skipped (429 backoff)')
+    sym = sym.upper()
+    d = _yahoo_json('https://query1.finance.yahoo.com/v7/finance/options/' + urllib.parse.quote(sym))
+    res = ((d.get('optionChain') or {}).get('result') or [None])[0]
+    if not res:
+        raise RuntimeError('Yahoo options empty')
+    spot, exps, by_k, have, ingest = _ingest_yahoo_chain(res, max_days)
     for ts in exps:
         if ts in have:
             continue
+        if yahoo_options_blocked():
+            break
         d2 = _yahoo_json('https://query1.finance.yahoo.com/v7/finance/options/%s?date=%s' % (urllib.parse.quote(sym), ts))
         res2 = ((d2.get('optionChain') or {}).get('result') or [None])[0]
         if not res2:
@@ -1517,34 +1594,106 @@ def _chain_from_yahoo(sym, max_days=60):
         raise RuntimeError('Yahoo options incomplete')
     return {'spot': float(spot), 'rows': rows, 'source': 'Yahoo Finance options'}
 
-def get_chain(sym, max_days=60):
-    sym = sym.upper()
-    def go():
-        today = datetime.now()
-        to = today + timedelta(days=max_days)
+def _chain_from_finnhub(sym, max_days=60):
+    """Best-effort. The free Finnhub plan often does not include option chains."""
+    key = globals().get('FINNHUB_KEY') or os.environ.get('FINNHUB_API_KEY', '').strip()
+    if not key:
+        raise RuntimeError('Finnhub key not set')
+    rest = globals().get('FINNHUB_REST') or os.environ.get('FINNHUB_REST_URL', 'https://finnhub.io/api/v1')
+    url = rest.rstrip('/') + '/stock/option-chain?symbol=' + urllib.parse.quote(sym.upper())
+    raw = http_get(url, ua='PhoWallDesk/1.0', headers={'X-Finnhub-Token': key, 'Accept': 'application/json'}, timeout=20)
+    d = json.loads(raw)
+    data = d.get('data') or d.get('result') or []
+    if isinstance(d, dict) and d.get('error'):
+        raise RuntimeError(str(d.get('error')))
+    today = datetime.now().date()
+    cutoff = today + timedelta(days=max_days)
+    by_k, spot = {}, None
+    empty = {'last': None, 'bid': None, 'ask': None, 'vol': 0, 'oi': 0}
+    for block in data if isinstance(data, list) else []:
+        exp_s = str(block.get('expirationDate') or block.get('expiration') or '')[:10]
         try:
-            if nasdaq_blocked():
-                raise RuntimeError('Nasdaq temporarily skipped')
-            d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all")
-            data = d.get('data') or {}
-            m = re.search(r'\$([\d,\.]+)', data.get('lastTrade') or '')
-            spot = num(m.group(1)) if m else None
-            rows, cur_exp = [], None
-            for r in ((data.get('table') or {}).get('rows') or []):
-                if r.get('expirygroup'):
-                    try: cur_exp = datetime.strptime(r['expirygroup'], '%B %d, %Y')
-                    except Exception: cur_exp = None
+            dt = datetime.strptime(exp_s, '%Y-%m-%d').date()
+        except Exception:
+            continue
+        if not (today - timedelta(days=1) <= dt <= cutoff):
+            continue
+        sides = block.get('options') or block
+        calls = (sides.get('CALL') or sides.get('calls') or []) if isinstance(sides, dict) else []
+        puts = (sides.get('PUT') or sides.get('puts') or []) if isinstance(sides, dict) else []
+        for side, rows in (('c', calls), ('p', puts)):
+            for o in rows:
+                K = num(o.get('strike'))
+                if K is None:
                     continue
-                if cur_exp is None or r.get('strike') is None: continue
-                rows.append({'exp': cur_exp.strftime('%Y-%m-%d'), 'K': num(r['strike']),
-                             'c': {'last': num(r['c_Last']), 'bid': num(r['c_Bid']), 'ask': num(r['c_Ask']), 'vol': num(r['c_Volume'], 0), 'oi': num(r['c_Openinterest'], 0)},
-                             'p': {'last': num(r['p_Last']), 'bid': num(r['p_Bid']), 'ask': num(r['p_Ask']), 'vol': num(r['p_Volume'], 0), 'oi': num(r['p_Openinterest'], 0)}})
-            if rows and spot:
-                return {'spot': spot, 'rows': rows, 'source': 'Nasdaq option chain'}
+                rec = by_k.setdefault((exp_s, K), {'exp': exp_s, 'K': K, 'c': dict(empty), 'p': dict(empty)})
+                rec[side] = _opt_side(o)
+                if spot is None:
+                    spot = num(o.get('underlyingPrice') or o.get('spot'))
+    if not spot:
+        try:
+            q = json.loads(http_get(rest.rstrip('/') + '/quote?symbol=' + urllib.parse.quote(sym.upper()),
+                                    ua='PhoWallDesk/1.0', headers={'X-Finnhub-Token': key}, timeout=12))
+            spot = num(q.get('c') or q.get('pc'))
         except Exception:
             pass
-        return _chain_from_yahoo(sym, max_days)
-    return cached('chain:' + sym, 120, go)
+    rows = [by_k[k] for k in sorted(by_k)]
+    if not rows or not spot:
+        raise RuntimeError('Finnhub options empty or not entitled')
+    return {'spot': float(spot), 'rows': rows, 'source': 'Finnhub options'}
+
+def _chain_from_nasdaq(sym, max_days=60):
+    today = datetime.now()
+    to = today + timedelta(days=max_days)
+    d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all", timeout=8)
+    data = d.get('data') or {}
+    m = re.search(r'\$([\d,\.]+)', data.get('lastTrade') or '')
+    spot = num(m.group(1)) if m else None
+    rows, cur_exp = [], None
+    for r in ((data.get('table') or {}).get('rows') or []):
+        if r.get('expirygroup'):
+            try: cur_exp = datetime.strptime(r['expirygroup'], '%B %d, %Y')
+            except Exception: cur_exp = None
+            continue
+        if cur_exp is None or r.get('strike') is None: continue
+        rows.append({'exp': cur_exp.strftime('%Y-%m-%d'), 'K': num(r['strike']),
+                     'c': {'last': num(r['c_Last']), 'bid': num(r['c_Bid']), 'ask': num(r['c_Ask']), 'vol': num(r['c_Volume'], 0), 'oi': num(r['c_Openinterest'], 0)},
+                     'p': {'last': num(r['p_Last']), 'bid': num(r['p_Bid']), 'ask': num(r['p_Ask']), 'vol': num(r['p_Volume'], 0), 'oi': num(r['p_Openinterest'], 0)}})
+    if rows and spot:
+        return {'spot': spot, 'rows': rows, 'source': 'Nasdaq option chain'}
+    raise RuntimeError('Nasdaq option chain empty')
+
+def get_chain(sym, max_days=60):
+    """Option chain with live fallbacks and a persisted last-good snapshot per symbol."""
+    sym = (sym or 'SPY').upper()
+    key = 'chain:' + sym
+    def go():
+        errors = []
+        if not nasdaq_blocked():
+            try:
+                return _chain_from_nasdaq(sym, max_days)
+            except Exception as e:
+                errors.append(e)
+        if not yahoo_options_blocked():
+            try:
+                return _chain_from_yahoo(sym, max_days)
+            except Exception as e:
+                errors.append(e)
+        try:
+            return _chain_from_finnhub(sym, max_days)
+        except Exception as e:
+            errors.append(e)
+        if errors:
+            raise errors[0]
+        raise RuntimeError('no option chain')
+    try:
+        return cached(key, 600, go, persist=True, max_stale=-1, bg_refresh=True, wait=2)
+    except Exception:
+        hit = _cache_get(key, load_disk=True)
+        if hit and isinstance(hit[1], dict) and hit[1].get('rows') and hit[1].get('spot'):
+            _note(hit[0], True)
+            return hit[1]
+        raise
 
 def mid_price(o):
     b, a = o.get('bid'), o.get('ask')
@@ -1604,6 +1753,88 @@ def compute_gex(sym):
             'strikes': [e for e in strikes if S * 0.85 <= e['strike'] <= S * 1.15], 'sweep': sweep,
             'asOf': datetime.now().isoformat(timespec='seconds'), 'contracts': len(opts),
             'source': ch.get('source') or 'option chain'}
+
+def _vn_clock(ts):
+    return datetime.fromtimestamp(ts, timezone(timedelta(hours=7))).strftime('%H:%M')
+
+def _gex_stamp(d, ts, stale=False):
+    out = dict(d)
+    if stale:
+        out['stale'] = True
+        out['staleNote'] = 'du lieu luu luc ' + _vn_clock(ts)
+        # Vietnamese body text (JSON is UTF-8). Header note is quoted separately.
+        out['staleNoteVi'] = 'dữ liệu lưu lúc ' + _vn_clock(ts)
+    return out
+
+def _load_gex_seed(sym):
+    if (sym or '').upper() != 'SPY':
+        return None
+    path = os.path.join(DATA_DIR, 'gex_seed.json')
+    try:
+        d = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return None
+    payload = d.get('payload', d) if isinstance(d, dict) else None
+    if not (isinstance(payload, dict) and payload.get('strikes')):
+        return None
+    return _seed_timestamp(d), payload
+
+def _gex_last_good(sym):
+    key = 'gex:' + sym
+    hit = _cache_get(key, load_disk=True)
+    if hit and isinstance(hit[1], dict) and hit[1].get('strikes'):
+        return hit
+    seed = _load_gex_seed(sym)
+    if seed:
+        t, payload = seed
+        with _lock:
+            cur = _cache.get(key)
+            if cur is None or not (isinstance(cur[1], dict) and cur[1].get('strikes')) or cur[0] < t:
+                _cache[key] = (t, payload)
+                return (t, payload)
+            return cur
+    return None
+
+def _gex_unavailable(sym, err=None):
+    raw = str(err or '')
+    if '429' in raw:
+        why = 'Nguồn chuỗi quyền chọn đang giới hạn số lần truy cập. Trang sẽ tự thử lại sau.'
+    elif '403' in raw or '401' in raw:
+        why = 'Nguồn chuỗi quyền chọn đang từ chối truy cập từ máy chủ.'
+    else:
+        why = 'Chưa lấy được chuỗi quyền chọn cho mã này.'
+    return {
+        'symbol': sym, 'spot': None, 'strikes': [], 'sweep': [], 'unavailable': True,
+        'contracts': 0, 'source': 'unavailable',
+        'message': 'Chưa có dữ liệu GEX cho %s. %s' % (sym, why),
+    }
+
+def get_gex(sym='SPY'):
+    """Never raise a bare 429/403 to the HTTP client. Serve last-good or a 200 empty body."""
+    sym = (sym or 'SPY').upper()
+    key = 'gex:' + sym
+    last = _gex_last_good(sym)
+    def go():
+        return compute_gex(sym)
+    try:
+        d = cached(key, 600, go, persist=True, max_stale=-1, bg_refresh=True, wait=2)
+    except Exception as e:
+        if last:
+            _note(last[0], True)
+            return _gex_stamp(last[1], last[0], stale=True)
+        return _gex_unavailable(sym, e)
+    if isinstance(d, dict) and d.get('strikes'):
+        hit = _cache_get(key, load_disk=True)
+        stale = bool(hit and (time.time() - hit[0] > 600))
+        if stale:
+            _note(hit[0], True)
+            return _gex_stamp(d, hit[0], stale=True)
+        return d
+    if last:
+        _note(last[0], True)
+        return _gex_stamp(last[1], last[0], stale=True)
+    return _gex_unavailable(sym)
+
 
 def compute_flow(symbols, min_premium=250_000):
     out, fetched, failed = [], 0, []
@@ -3519,8 +3750,14 @@ def freshness_headers(path, res, meta):
             if isinstance(res, dict) and res.get('source'):
                 source = res['source']
             note = 'Giá quyền chọn trễ ~15 phút; open interest cập nhật 1 lần/ngày'
-            if meta.get('stale'):
+            if isinstance(res, dict) and (res.get('staleNoteVi') or res.get('staleNote')):
+                note = res.get('staleNoteVi') or res.get('staleNote')
+            elif isinstance(res, dict) and res.get('unavailable'):
+                note = 'Chưa có dữ liệu GEX'
+            elif meta.get('stale'):
                 note += ' · bản lưu gần nhất vì nguồn đang gián đoạn'
+            if isinstance(res, dict) and res.get('asOf'):
+                data_time = res.get('asOf')
         elif path == '/api/rrg' and isinstance(res, dict):
             if res.get('source'):
                 source = res['source']
@@ -3570,8 +3807,7 @@ def api(path, q):
     if path == '/api/screener':
         return get_screener(g('exchange', 'nasdaq'), g('sort', 'marketCap'), g('order', 'desc'), int(g('limit', 50)))
     if path == '/api/gex':
-        return cached('gex:' + g('symbol', 'SPY').upper(), 180, lambda: compute_gex(g('symbol', 'SPY')),
-                      persist=True, max_stale=1800, bg_refresh=True, wait=10)
+        return get_gex(g('symbol', 'SPY'))
     if path == '/api/flow':
         syms = [s.strip().upper() for s in (g('symbols') or FLOW_DEFAULT).split(',') if s.strip()] or FLOW_DEFAULT.split(',')
         key = 'flow:' + ','.join(syms)
@@ -3684,7 +3920,7 @@ def warmer_loop():
                                persist=True, max_stale=6 * 3600, bg_refresh=True, wait=90)),
         ('flow', lambda: cached('flow:' + FLOW_DEFAULT, 240, lambda: compute_flow(FLOW_DEFAULT.split(',')),
                                 persist=True, max_stale=7 * 86400, bg_refresh=True, wait=90)),
-        ('gex', lambda: cached('gex:SPY', 180, lambda: compute_gex('SPY'), persist=True, max_stale=1800, bg_refresh=True, wait=90)),
+        ('gex', lambda: get_gex('SPY')),
         ('congress', lambda: cached('congress:20', 1800, lambda: congress_recent(20), persist=True, max_stale=6 * 3600, bg_refresh=True, wait=90)),
         ('news', lambda: get_news('top', None, 40)),
         ('screener', lambda: get_screener('nasdaq', 'marketCap', 'desc', 50)),
