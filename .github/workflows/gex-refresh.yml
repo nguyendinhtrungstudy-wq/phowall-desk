@@ -1,0 +1,47 @@
+name: Refresh GEX snapshots
+
+on:
+  schedule:
+    # Every 20 minutes, 13:07-21:47 UTC on weekdays (covers US regular hours in EST and EDT, plus a short post-close window).
+    - cron: "7,27,47 13-21 * * 1-5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gex-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch option chains and write snapshots
+        env:
+          GEX_WANTED_URL: https://elevategears.com/api/gex/wanted
+        run: python3 gex_refresh.py
+
+      - name: Commit and push snapshots
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p data/gex
+          git add data/gex
+          if git diff --cached --quiet; then
+            echo "No GEX snapshot changes."
+            exit 0
+          fi
+          git commit -m "Refresh GEX option-chain snapshots."
+          git pull --rebase --autostash origin main
+          git push origin HEAD:main

@@ -4,6 +4,8 @@ data/*
 !data/hormuz-seed.json
 !data/hormuz-escort-news-seed.json
 !data/gex_seed.json
+!data/gex/
+!data/gex/*.json
 !data/rrg_seed.json
 !data/screener_seed.json
 !data/internals_seed.json

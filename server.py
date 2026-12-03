@@ -136,6 +136,7 @@ def hydrate_persistent_cache():
     n += _hydrate_liquidity_seed()
     n += _hydrate_flow_seed()
     n += _hydrate_json_seed('gex_seed.json', 'gex:SPY', lambda d: isinstance(d, dict) and d.get('strikes'))
+    n += _hydrate_gex_snapshots()
     n += _hydrate_json_seed('rrg_seed.json', 'rrg:' + ','.join(SECTORS), lambda d: isinstance(d, dict) and d.get('series'))
     n += _hydrate_json_seed('screener_seed.json', 'screener:all', lambda d: isinstance(d, list) and len(d) >= 20)
     n += _hydrate_json_seed('internals_seed.json', 'internals', lambda d: isinstance(d, dict) and d.get('universe'))
@@ -1766,6 +1767,101 @@ def _gex_stamp(d, ts, stale=False):
         out['staleNoteVi'] = 'dữ liệu lưu lúc ' + _vn_clock(ts)
     return out
 
+GEX_WATCHLIST = (
+    'SPY', 'QQQ', 'IWM', 'DIA',
+    'NVDA', 'TSLA', 'AAPL', 'MSFT', 'AMZN', 'META', 'GOOGL', 'AMD',
+    'AVGO', 'PLTR', 'NFLX', 'INTC', 'MU', 'COIN', 'ARM', 'SMCI',
+    'BABA', 'JPM', 'XOM', 'GLD', 'TLT',
+)
+_GEX_TICKER_RE = re.compile(r'^[A-Z][A-Z0-9.\-]{0,9}$')
+_GEX_SNAPSHOT_DIR = os.path.join(DATA_DIR, 'gex')
+_GEX_GITHUB_REPO = os.environ.get('GEX_GITHUB_REPO', 'nguyendinhtrungstudy-wq/phowall-desk').strip()
+_GEX_GITHUB_REF = os.environ.get('GEX_GITHUB_REF', 'main').strip()
+_gex_wanted = OrderedDict()
+_gex_wanted_lock = threading.Lock()
+_gex_gh_memo = {}
+_gex_gh_lock = threading.Lock()
+
+
+def _gex_valid_sym(sym):
+    s = (sym or '').strip().upper()
+    return s if s and _GEX_TICKER_RE.match(s) else None
+
+
+def gex_note_wanted(sym):
+    s = _gex_valid_sym(sym)
+    if not s:
+        return
+    now = time.time()
+    with _gex_wanted_lock:
+        _gex_wanted[s] = now
+        _gex_wanted.move_to_end(s)
+        for k, ts in list(_gex_wanted.items()):
+            if now - ts > 48 * 3600:
+                _gex_wanted.pop(k, None)
+        while len(_gex_wanted) > 60:
+            _gex_wanted.popitem(last=False)
+
+
+def get_gex_wanted():
+    now = time.time()
+    with _gex_wanted_lock:
+        for k, ts in list(_gex_wanted.items()):
+            if now - ts > 48 * 3600:
+                _gex_wanted.pop(k, None)
+        requested = list(_gex_wanted.keys())
+    return {
+        'watchlist': list(GEX_WATCHLIST),
+        'requested': requested,
+        'symbols': list(dict.fromkeys(list(GEX_WATCHLIST) + requested)),
+        'asOf': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+    }
+
+
+def _gex_parse_snapshot(d):
+    if not isinstance(d, dict):
+        return None
+    payload = d.get('payload') if isinstance(d.get('payload'), dict) else d
+    if not (isinstance(payload, dict) and payload.get('strikes')):
+        payload = d if d.get('strikes') else None
+    if not (isinstance(payload, dict) and payload.get('strikes')):
+        return None
+    return _seed_timestamp(d), payload
+
+
+def _load_gex_file(sym):
+    path = os.path.join(_GEX_SNAPSHOT_DIR, (sym or '').upper() + '.json')
+    try:
+        d = json.load(open(path, encoding='utf-8'))
+    except Exception:
+        return None
+    return _gex_parse_snapshot(d)
+
+
+def _hydrate_gex_snapshots():
+    if not os.path.isdir(_GEX_SNAPSHOT_DIR):
+        return 0
+    n = 0
+    try:
+        names = os.listdir(_GEX_SNAPSHOT_DIR)
+    except Exception:
+        return 0
+    for name in names:
+        if not name.endswith('.json'):
+            continue
+        parsed = _load_gex_file(name[:-5])
+        if not parsed:
+            continue
+        t, payload = parsed
+        key = 'gex:' + (payload.get('symbol') or name[:-5]).upper()
+        with _lock:
+            cur = _cache.get(key)
+            if cur is None or cur[0] < t:
+                _cache[key] = (t, payload)
+                n += 1
+    return n
+
+
 def _load_gex_seed(sym):
     if (sym or '').upper() != 'SPY':
         return None
@@ -1774,46 +1870,145 @@ def _load_gex_seed(sym):
         d = json.load(open(path, encoding='utf-8'))
     except Exception:
         return None
-    payload = d.get('payload', d) if isinstance(d, dict) else None
-    if not (isinstance(payload, dict) and payload.get('strikes')):
+    return _gex_parse_snapshot(d)
+
+
+def _gex_github_token():
+    return (os.environ.get('GEX_GITHUB_TOKEN') or '').strip()
+
+
+def _gex_github_get(url, headers, timeout=8):
+    h = {'User-Agent': 'PhoWallDesk/1.0', 'Accept': 'application/json'}
+    h.update(headers or {})
+    req = urllib.request.Request(url, headers=h)
+    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CTX) as r:
+        raw = r.read(MAX_UPSTREAM_BYTES + 1)
+        if len(raw) > MAX_UPSTREAM_BYTES:
+            raise ValueError('GitHub GEX snapshot too large')
+        enc = r.headers.get('Content-Encoding')
+        if enc == 'gzip':
+            with gzip.GzipFile(fileobj=io.BytesIO(raw)) as compressed:
+                raw = compressed.read(MAX_UPSTREAM_BYTES + 1)
+            if len(raw) > MAX_UPSTREAM_BYTES:
+                raise ValueError('GitHub GEX snapshot too large')
+        return raw
+
+
+def _fetch_gex_from_github(sym):
+    """Load a committed snapshot from GitHub without waiting for a redeploy.
+
+    Unauthenticated raw.githubusercontent.com only works if the repo is public.
+    This repo is private, so set Render env GEX_GITHUB_TOKEN (repo contents:read).
+    Failures are memoized briefly; tokens are never logged.
+    """
+    s = _gex_valid_sym(sym)
+    if not s or not _GEX_GITHUB_REPO:
         return None
-    return _seed_timestamp(d), payload
+    now = time.time()
+    with _gex_gh_lock:
+        memo = _gex_gh_memo.get(s)
+        if memo and memo[0] > now:
+            return memo[1]
+    token = _gex_github_token()
+    rel = 'data/gex/%s.json' % s
+    raw_url = 'https://raw.githubusercontent.com/%s/%s/%s' % (_GEX_GITHUB_REPO, _GEX_GITHUB_REF, rel)
+    api_url = 'https://api.github.com/repos/%s/contents/%s?ref=%s' % (
+        _GEX_GITHUB_REPO, urllib.parse.quote(rel), urllib.parse.quote(_GEX_GITHUB_REF))
+    parsed, err_code = None, 0
+    attempts = []
+    if token:
+        attempts.append((raw_url, {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}))
+        attempts.append((api_url, {
+            'Authorization': 'Bearer ' + token,
+            'Accept': 'application/vnd.github.raw+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+        }))
+    else:
+        attempts.append((raw_url, {'Accept': 'application/json'}))
+    for url, headers in attempts:
+        try:
+            raw = _gex_github_get(url, headers)
+            parsed = _gex_parse_snapshot(json.loads(raw.decode('utf-8', 'replace')))
+            if parsed:
+                break
+        except urllib.error.HTTPError as e:
+            err_code = getattr(e, 'code', 0) or 0
+            if err_code in (401, 403):
+                break
+            continue
+        except Exception:
+            continue
+    if parsed:
+        ttl = 120
+    elif err_code in (401, 403):
+        ttl = 1800
+    else:
+        ttl = 180
+    with _gex_gh_lock:
+        _gex_gh_memo[s] = (now + ttl, parsed)
+    return parsed
+
 
 def _gex_last_good(sym):
     key = 'gex:' + sym
+    candidates = []
     hit = _cache_get(key, load_disk=True)
     if hit and isinstance(hit[1], dict) and hit[1].get('strikes'):
-        return hit
+        candidates.append(hit)
+    stored = _load_gex_file(sym)
+    if stored:
+        candidates.append(stored)
     seed = _load_gex_seed(sym)
     if seed:
-        t, payload = seed
-        with _lock:
-            cur = _cache.get(key)
-            if cur is None or not (isinstance(cur[1], dict) and cur[1].get('strikes')) or cur[0] < t:
-                _cache[key] = (t, payload)
-                return (t, payload)
-            return cur
-    return None
+        candidates.append(seed)
+    if not candidates:
+        return None
+    t, payload = max(candidates, key=lambda item: item[0])
+    with _lock:
+        cur = _cache.get(key)
+        if cur is None or not (isinstance(cur[1], dict) and cur[1].get('strikes')) or cur[0] < t:
+            _cache[key] = (t, payload)
+            return (t, payload)
+        return cur
 
-def _gex_unavailable(sym, err=None):
+
+def _gex_unavailable(sym, err=None, queued=False):
     raw = str(err or '')
     if '429' in raw:
-        why = 'Nguồn chuỗi quyền chọn đang giới hạn số lần truy cập. Trang sẽ tự thử lại sau.'
+        why = 'Nguồn chuỗi quyền chọn đang giới hạn số lần truy cập từ máy chủ.'
     elif '403' in raw or '401' in raw:
         why = 'Nguồn chuỗi quyền chọn đang từ chối truy cập từ máy chủ.'
     else:
         why = 'Chưa lấy được chuỗi quyền chọn cho mã này.'
+    if queued:
+        why += ' Mã đã được xếp vào lịch cập nhật; dữ liệu thường có trong 15-30 phút trong giờ giao dịch Mỹ.'
     return {
         'symbol': sym, 'spot': None, 'strikes': [], 'sweep': [], 'unavailable': True,
-        'contracts': 0, 'source': 'unavailable',
+        'contracts': 0, 'source': 'unavailable', 'queued': bool(queued),
         'message': 'Chưa có dữ liệu GEX cho %s. %s' % (sym, why),
     }
 
+
 def get_gex(sym='SPY'):
     """Never raise a bare 429/403 to the HTTP client. Serve last-good or a 200 empty body."""
-    sym = (sym or 'SPY').upper()
+    sym = _gex_valid_sym(sym) or 'SPY'
+    gex_note_wanted(sym)
     key = 'gex:' + sym
     last = _gex_last_good(sym)
+    gh = _fetch_gex_from_github(sym)
+    if gh and gh[1].get('strikes') and (last is None or gh[0] >= last[0]):
+        t, payload = gh
+        with _lock:
+            cur = _cache.get(key)
+            if cur is None or cur[0] <= t:
+                _cache[key] = (t, payload)
+        last = (t, payload)
+        # A recent Actions snapshot is better than a live fetch from a blocked Render IP.
+        if time.time() - t < 1800:
+            stale = time.time() - t > 600
+            if stale:
+                _note(t, True)
+            return _gex_stamp(payload, t, stale=stale)
     def go():
         return compute_gex(sym)
     try:
@@ -1822,7 +2017,7 @@ def get_gex(sym='SPY'):
         if last:
             _note(last[0], True)
             return _gex_stamp(last[1], last[0], stale=True)
-        return _gex_unavailable(sym, e)
+        return _gex_unavailable(sym, e, queued=True)
     if isinstance(d, dict) and d.get('strikes'):
         hit = _cache_get(key, load_disk=True)
         stale = bool(hit and (time.time() - hit[0] > 600))
@@ -1833,7 +2028,7 @@ def get_gex(sym='SPY'):
     if last:
         _note(last[0], True)
         return _gex_stamp(last[1], last[0], stale=True)
-    return _gex_unavailable(sym)
+    return _gex_unavailable(sym, queued=True)
 
 
 def compute_flow(symbols, min_premium=250_000):
@@ -3806,6 +4001,8 @@ def api(path, q):
         return get_earnings(g('date', datetime.now().strftime('%Y-%m-%d')))
     if path == '/api/screener':
         return get_screener(g('exchange', 'nasdaq'), g('sort', 'marketCap'), g('order', 'desc'), int(g('limit', 50)))
+    if path == '/api/gex/wanted':
+        return get_gex_wanted()
     if path == '/api/gex':
         return get_gex(g('symbol', 'SPY'))
     if path == '/api/flow':
