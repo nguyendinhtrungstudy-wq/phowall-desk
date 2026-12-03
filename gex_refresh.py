@@ -143,7 +143,7 @@ def main():
         if i:
             time.sleep(PAUSE_S)
         try:
-            data = server.compute_gex(sym)
+            data = server.compute_gex(sym, wait=90)
             if not (isinstance(data, dict) and data.get('strikes')):
                 raise RuntimeError('empty GEX payload')
             path = _write_snapshot(sym, data)
@@ -155,6 +155,20 @@ def main():
             msg = str(e)
             print('fail', sym, type(e).__name__, msg)
             failed += 1
+            if 'LoadingError' in type(e).__name__ or 'Đang tải' in msg:
+                time.sleep(8)
+                try:
+                    data = server.compute_gex(sym, wait=90)
+                    if isinstance(data, dict) and data.get('strikes'):
+                        path = _write_snapshot(sym, data)
+                        print('ok-retry', sym, len(data.get('strikes') or []), '->', path)
+                        ok += 1
+                        failed -= 1
+                        consecutive_429 = 0
+                        continue
+                except Exception as e2:
+                    print('retry-fail', sym, type(e2).__name__, e2)
+                    msg = str(e2)
             if '429' in msg:
                 consecutive_429 += 1
                 wait = 25 if consecutive_429 == 1 else 20
@@ -162,7 +176,7 @@ def main():
                 time.sleep(wait)
                 _reset_yahoo(server)
                 try:
-                    data = server.compute_gex(sym)
+                    data = server.compute_gex(sym, wait=90)
                     if isinstance(data, dict) and data.get('strikes'):
                         path = _write_snapshot(sym, data)
                         print('ok-retry', sym, len(data.get('strikes') or []), '->', path)

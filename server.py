@@ -1664,7 +1664,7 @@ def _chain_from_nasdaq(sym, max_days=60):
         return {'spot': spot, 'rows': rows, 'source': 'Nasdaq option chain'}
     raise RuntimeError('Nasdaq option chain empty')
 
-def get_chain(sym, max_days=60):
+def get_chain(sym, max_days=60, wait=2):
     """Option chain with live fallbacks and a persisted last-good snapshot per symbol."""
     sym = (sym or 'SPY').upper()
     key = 'chain:' + sym
@@ -1688,7 +1688,7 @@ def get_chain(sym, max_days=60):
             raise errors[0]
         raise RuntimeError('no option chain')
     try:
-        return cached(key, 600, go, persist=True, max_stale=-1, bg_refresh=True, wait=2)
+        return cached(key, 600, go, persist=True, max_stale=-1, bg_refresh=True, wait=wait)
     except Exception:
         hit = _cache_get(key, load_disk=True)
         if hit and isinstance(hit[1], dict) and hit[1].get('rows') and hit[1].get('spot'):
@@ -1701,8 +1701,8 @@ def mid_price(o):
     if b is not None and a is not None and a > 0 and a >= b: return (a + b) / 2
     return o.get('last')
 
-def compute_gex(sym):
-    ch = get_chain(sym)
+def compute_gex(sym, wait=2):
+    ch = get_chain(sym, wait=wait)
     S = ch['spot']
     if not S: raise RuntimeError('no spot')
     now = datetime.now()
