@@ -47,7 +47,14 @@ async function newsPreview(url,env) {
       }
     } finally {await stream.cancel().catch(()=>{});}
     const text=publicDescription(head.split(/<\/head\s*>/i)[0]);
-    const [description]=text ? (english ? [text] : await vietnameseTexts([text],env)) : [''];
+    let description='';
+    if (text) {
+      if (english) description=text;
+      else {
+        try { description=(await vietnameseTexts([text],env))[0] || text; }
+        catch { description=text; }
+      }
+    }
     const data={description};
     if(previewCache.size>=500)previewCache.delete(previewCache.keys().next().value);
     previewCache.set(cacheKey,{data,until:now+3600000});

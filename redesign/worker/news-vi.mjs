@@ -1,10 +1,61 @@
 const localizedStrings = new Map();
 const ongoingTranslations = new Map();
+const lastGoodNews = new Map();
+let diskSaveTimer = null;
+let diskReady = null;
+
+function newsCachePath(name) {
+  try {
+    const path = (process.cwd && process.cwd()) || '.';
+    return path.endsWith('/redesign') ? path + '/../data/' + name : path + '/data/' + name;
+  } catch { return 'data/' + name; }
+}
+
+async function loadVietnameseDisk() {
+  if (diskReady) return diskReady;
+  diskReady = (async () => {
+    try {
+      const {readFile} = await import('node:fs/promises');
+      for (const name of ['news-vi-node-cache.json','news-vi-cache.json']) {
+        try {
+          const data = JSON.parse(await readFile(newsCachePath(name),'utf8'));
+          const items = data && data.items;
+          if (!items || typeof items !== 'object') continue;
+          for (const [key, rec] of Object.entries(items)) {
+            if (typeof rec === 'string' && rec.trim()) {
+              if (!localizedStrings.has(key)) localizedStrings.set(key, rec);
+            } else if (rec && typeof rec.src === 'string' && typeof rec.vi === 'string' && rec.vi.trim()) {
+              if (!localizedStrings.has(rec.src)) localizedStrings.set(rec.src, rec.vi);
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+  })();
+  return diskReady;
+}
+
+async function saveVietnameseDisk() {
+  try {
+    const {mkdir, writeFile, rename} = await import('node:fs/promises');
+    const file = newsCachePath('news-vi-node-cache.json');
+    const dir = file.replace(/\/[^/]+$/, '');
+    await mkdir(dir, {recursive: true});
+    const items = Object.fromEntries(localizedStrings);
+    const tmp = file + '.tmp';
+    await writeFile(tmp, JSON.stringify({v:1,items}));
+    await rename(tmp, file);
+  } catch {}
+}
 
 function cacheVietnamese(original,translation) {
   localizedStrings.set(original,translation);
   if (localizedStrings.size > 3000) localizedStrings.delete(localizedStrings.keys().next().value);
+  if (diskSaveTimer) return;
+  diskSaveTimer = setTimeout(() => { diskSaveTimer = null; void saveVietnameseDisk(); }, 2000);
 }
+
+void loadVietnameseDisk();
 
 async function translateGroup(group,env) {
   const body = JSON.stringify(group);
@@ -34,6 +85,7 @@ async function translateGroup(group,env) {
 }
 
 async function vietnameseTexts(strings,env) {
+  await loadVietnameseDisk();
   // Split long paragraphs at sentence boundaries so the model sees complete sentences.
   const segmenter = Intl.Segmenter && new Intl.Segmenter('en',{granularity:'sentence'});
   const parts = strings.map(text => (segmenter ? [...segmenter.segment(text)].map(item => item.segment) : text.split(/(?<=[.!?])\s+/)).map(part => part.trim()).filter(Boolean));
@@ -54,14 +106,20 @@ async function vietnameseTexts(strings,env) {
   if (group.length) groups.push(group);
   for (let i=0;i<groups.length;i+=3) {
     await Promise.all(groups.slice(i,i+3).map(async batch => {
-      const translated = await translateGroup(batch,env);
-      batch.forEach((text,j) => {
-        translations.set(text,translated[j]);
-        cacheVietnamese(text,translated[j]);
-      });
+      try {
+        const translated = await translateGroup(batch,env);
+        batch.forEach((text,j) => {
+          translations.set(text,translated[j]);
+          cacheVietnamese(text,translated[j]);
+        });
+      } catch (err) {
+        console.warn('Vietnamese newsroom translate', String(err && err.message || err).slice(0,100));
+        // Last-good cache, then the original English — never fail the whole feed for a translator outage.
+        batch.forEach(text => translations.set(text, localizedStrings.get(text) || text));
+      }
     }));
   }
-  return parts.map(chunks => chunks.map(text => translations.get(text)).join(' '));
+  return parts.map(chunks => chunks.map(text => translations.get(text) || text).join(' '));
 }
 
 async function newsVietnamese(url,env) {
@@ -72,13 +130,17 @@ async function newsVietnamese(url,env) {
       const id = url.searchParams.get('id') || '';
       if (!eiaIdPattern.test(id)) return jsonError('Mã bài không hợp lệ.',400);
       const paragraphs = await eiaText(id);
-      return researchJson({paragraphs:english ? paragraphs : await vietnameseTexts(paragraphs,env)});
+      if (english) return researchJson({paragraphs});
+      try { return researchJson({paragraphs:await vietnameseTexts(paragraphs,env)}); }
+      catch { return researchJson({paragraphs}); }
     }
     if (url.pathname === '/api/article/official') {
       const link = officialNewsLink(url.searchParams.get('url'));
       if (!link) return jsonError('Chưa có bản toàn văn cho nguồn này.',400);
       const article = await officialArticle(link);
-      return researchJson({source:article.source,paragraphs:english ? article.paragraphs : await vietnameseTexts(article.paragraphs,env)});
+      if (english) return researchJson({source:article.source,paragraphs:article.paragraphs});
+      try { return researchJson({source:article.source,paragraphs:await vietnameseTexts(article.paragraphs,env)}); }
+      catch { return researchJson({source:article.source,paragraphs:article.paragraphs}); }
     }
     const feed = url.searchParams.get('feed') || 'all';
     const symbol = url.searchParams.get('symbol');
@@ -105,10 +167,22 @@ async function newsVietnamese(url,env) {
       return Response.json(rows.map(row => ({...row,title:eiaPlain(row.title),summary:eiaPlain(row.summary || ''),fullText:Boolean(officialNewsLink(row.link))})),{headers:{...robotHeader,'Cache-Control':'private,no-cache','X-PW-Source':'RSS','X-PW-Fresh':'news','Content-Language':'en'}});
     }
     const strings = rows.flatMap(row => [eiaPlain(row.title),eiaPlain(row.summary || '')]);
-    const translated = await vietnameseTexts(strings,env);
-    return Response.json(rows.map((row,i) => ({...row,title:translated[i*2],summary:translated[i*2+1],fullText:Boolean(officialNewsLink(row.link))})),{headers:{...robotHeader,'Cache-Control':'private,no-cache','X-PW-Source':'RSS','X-PW-Fresh':'news','Content-Language':'vi'}});
+    await loadVietnameseDisk();
+    let translated;
+    try { translated = await vietnameseTexts(strings,env); }
+    catch (err) {
+      console.warn('Vietnamese newsroom',url.pathname,String(err && err.message || err).slice(0,100));
+      translated = strings.map(text => localizedStrings.get(text) || text);
+    }
+    const payload = rows.map((row,i) => ({...row,title:translated[i*2] || eiaPlain(row.title),summary:translated[i*2+1] || eiaPlain(row.summary || ''),fullText:Boolean(officialNewsLink(row.link))}));
+    const headers = {...robotHeader,'Cache-Control':'private,no-cache','X-PW-Source':'RSS','X-PW-Fresh':'news','Content-Language':'vi'};
+    lastGoodNews.set(url.pathname + url.search, payload);
+    if (lastGoodNews.size > 80) lastGoodNews.delete(lastGoodNews.keys().next().value);
+    return Response.json(payload,{headers});
   } catch(err) {
-    console.warn('Vietnamese newsroom',url.pathname,String(err.message).slice(0,100));
+    console.warn('Vietnamese newsroom',url.pathname,String(err && err.message || err).slice(0,100));
+    const cached = lastGoodNews.get(url.pathname + url.search);
+    if (cached) return Response.json(cached,{headers:{...robotHeader,'Cache-Control':'private,no-cache','X-PW-Source':'RSS','X-PW-Fresh':'news','Content-Language':'vi'}});
     return jsonError('Tạm thời chưa tải được bản tiếng Việt. Vui lòng thử lại.',503);
   }
 }
