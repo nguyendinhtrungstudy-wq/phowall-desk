@@ -9,7 +9,7 @@ function days() { return [0, 1, 2, 3, 4].map((i) => { const d = new Date(mon); d
 function tabs() {
   const ds = days(); const today = dstr(new Date());
   if (!day || !ds.some((d) => dstr(d) === day)) day = ds.some((d) => dstr(d) === today) ? today : dstr(ds[0]);
-  $('#er-days').innerHTML = ds.map((d, i) => `<button class="pw-tab ${dstr(d) === day ? 'active' : ''}" data-d="${dstr(d)}">${DN[i]} ${d.getDate()}/${d.getMonth() + 1}${cache[dstr(d)] ? ` (${cache[dstr(d)].length})` : ''}</button>`).join('');
+  $('#er-days').innerHTML = ds.map((d, i) => `<button class="pw-tab ${dstr(d) === day ? 'active' : ''}" data-d="${dstr(d)}">${DN[i]} ${window.I18N?.lang === 'en' ? (d.getMonth() + 1) + '/' + d.getDate() : d.getDate() + '/' + (d.getMonth() + 1)}${cache[dstr(d)] ? ` (${cache[dstr(d)].length})` : ''}</button>`).join('');
   PW.$$('#er-days button').forEach((b) => b.onclick = () => { day = b.dataset.d; tabs(); load(); });
 }
 async function load() {
@@ -33,3 +33,4 @@ $('#er-next').onclick = () => { mon.setDate(mon.getDate() + 7); day = null; tabs
 $('#er-today').onclick = () => { mon = monday(new Date()); day = null; tabs(); load(); };
 ['#er-big', '#er-mine'].forEach((s) => $(s).onchange = load); $('#er-filter').oninput = load;
 tabs(); load();
+I18N.onChange(() => tabs());

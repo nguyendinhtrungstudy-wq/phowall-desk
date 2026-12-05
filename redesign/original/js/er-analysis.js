@@ -1,6 +1,7 @@
 PW.init('eran');
 const $ = PW.$, esc = PW.esc;
-const B = (v) => v == null ? '—' : Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(2) + ' tỷ' : (v / 1e6).toFixed(0) + ' tr';
+const EN = () => window.I18N?.lang === 'en';
+const B = (v) => v == null ? '—' : EN() ? (Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(2) + 'B' : (v / 1e6).toFixed(0) + 'M') : Math.abs(v) >= 1e9 ? (v / 1e9).toFixed(2) + ' tỷ' : (v / 1e6).toFixed(0) + ' tr';
 const P = (v) => v == null ? '—' : `<span class="${PW.cls(v)}">${PW.pct(v, 1)}</span>`;
 const M = (v) => v == null ? '—' : v.toFixed(1) + '%';
 const QUICK = ['NVDA', 'AAPL', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA', 'AVGO', 'NFLX', 'AMD'];
@@ -8,18 +9,18 @@ const sym0 = (new URLSearchParams(location.search).get('symbol') || '').toUpperC
 $('#eran-quick').innerHTML = QUICK.map((s) => `<a class="pw-pill" href="?symbol=${s}" style="text-decoration:none">${s}</a>`).join(' ');
 $('#eran-form').onsubmit = (e) => { e.preventDefault(); const s = $('#eran-sym').value.trim().toUpperCase(); if (s) location.search = '?symbol=' + encodeURIComponent(s); };
 const qlabel = (e) => { const d = new Date(e + 'T12:00:00'); return `${d.getMonth() + 1}/${String(d.getFullYear()).slice(2)}`; };
-async function run(sym) {
+async function run(sym, pre) {
   $('#eran-sym').value = sym;
-  const out = $('#eran-out'); out.innerHTML = '<div class="pw-card"><div class="pw-load">Đang đọc SEC XBRL, thông cáo 8-K và giá lịch sử cho ' + esc(sym) + '… (có thể mất 10–20 giây lần đầu)</div></div>';
+  const out = $('#eran-out'); if (!pre) out.innerHTML = '<div class="pw-card"><div class="pw-load">Đang đọc SEC XBRL, thông cáo 8-K và giá lịch sử cho ' + esc(sym) + '… (có thể mất 10–20 giây lần đầu)</div></div>';
   let d;
-  try { d = await PW.api('/api/er?symbol=' + sym); } catch (e) { out.innerHTML = `<div class="pw-card"><div class="pw-err">Không phân tích được ${esc(sym)}: ${esc(e.message)}</div><span class="pw-badge" data-badge="/api/er"></span></div>`; PW.paintBadges('/api/er'); return; }
+  try { d = pre || await PW.api('/api/er?symbol=' + sym); } catch (e) { out.innerHTML = `<div class="pw-card"><div class="pw-err">Không phân tích được ${esc(sym)}: ${esc(e.message)}</div><span class="pw-badge" data-badge="/api/er"></span></div>`; PW.paintBadges('/api/er'); return; }
   const q = d.quarters, last = q[q.length - 1];
   const pr = d.pressRelease || {};
   out.innerHTML = `
   <div class="pw-card"><span class="pw-badge" data-badge="/api/er"></span>
     <h2>${esc(d.symbol)} · ${esc(d.name)} — tóm tắt tự động (quy tắc, không phải khuyến nghị)</h2>
-    <ul class="sum-list">${d.summary.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
-    ${d.pendingQuarter ? `<p class="pw-note">ℹ ${esc(d.pendingQuarter)}</p>` : ''}
+    <ul class="sum-list">${(EN() && d.summaryEn ? d.summaryEn : d.summary).map((s) => `<li>${esc(s)}</li>`).join('')}</ul>
+    ${d.pendingQuarter ? `<p class="pw-note">ℹ ${esc(EN() && d.pendingQuarterEn ? d.pendingQuarterEn : d.pendingQuarter)}</p>` : ''}
     <p class="pw-note">Lịch tiếp theo: <b>${esc(d.nextEarnings || '—')}</b> · <a href="/stock.html?symbol=${d.symbol}">Trang cổ phiếu</a> · <a href="/gex.html?symbol=${d.symbol}">GEX</a></p></div>
   <div class="pw-grid c2">
     <div class="pw-card"><h2>EPS thực tế vs dự báo đồng thuận (non-GAAP)</h2>
@@ -30,7 +31,7 @@ async function run(sym) {
     <div class="pw-card"><h2>Phản ứng giá quanh ngày báo cáo (8 lần gần nhất)</h2>
       <canvas id="c-rx"></canvas>
       <div class="pw-tbl-wrap"><table class="pw-tbl"><thead><tr><th>Ngày báo cáo</th><th>Phiên phản ứng</th><th>Thời điểm</th><th>% đóng cửa</th></tr></thead><tbody>
-      ${d.reactions.map((r) => `<tr><td class="l">${r.reportDate}</td><td>${r.reactionDate}</td><td>${esc(r.timing)}</td><td>${P(r.pct)}</td></tr>`).join('')}</tbody></table></div>
+      ${d.reactions.map((r) => `<tr><td class="l">${r.reportDate}</td><td>${r.reactionDate}</td><td>${esc(EN() && r.timingEn ? r.timingEn : r.timing)}</td><td>${P(r.pct)}</td></tr>`).join('')}</tbody></table></div>
       <p class="pw-note">Tính từ giá đóng cửa Nasdaq (phiên trước báo cáo so với phiên phản ứng; báo cáo sau giờ đóng cửa → phiên kế tiếp). Ngày báo cáo lấy theo ngày nộp 8-K Item 2.02 trên SEC.</p></div>
   </div>
   <div class="pw-grid c2">
@@ -55,6 +56,8 @@ async function run(sym) {
     const ms = q.map((r) => r.grossM);
     Charts.dual($('#c-mar'), q.map((r) => qlabel(r.end)), q.map((r) => r.grossM ?? 0), q.map((r) => r.opM ?? 0), { height: 240, la: 'Biên gộp %', lb: 'Biên hoạt động %', fa: (v) => v.toFixed(0) + '%', fb: (v) => v.toFixed(0) + '%', ca: '#10b981', cb: '#f59e0b' });
   };
-  draw(); PW.rerender = draw; window.addEventListener('resize', draw);
+  draw(); PW.rerender = () => run(sym, d);
+  if (window.__eranResize) window.removeEventListener('resize', window.__eranResize);
+  window.__eranResize = draw; window.addEventListener('resize', draw);
 }
 if (sym0) run(sym0); else { $('#eran-out').innerHTML = '<div class="pw-card"><p class="pw-note">Nhập mã hoặc chọn nhanh một mã ở trên để bắt đầu.</p></div>'; }

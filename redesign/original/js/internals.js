@@ -81,9 +81,9 @@ async function load() {
   try {
     const h = await PW.api('/api/internals/history'); const s = (h.samples || []).filter((x) => x.open);
     const mk = (id, title, ys, o = {}) => `<div><div class="pw-note" style="margin:0 0 4px"><b>${title}</b></div><canvas id="${id}"></canvas></div>`;
-    if (s.length < 2) { $('#in-charts').innerHTML = `<div class="pw-note" style="grid-column:1/-1">Chưa đủ mẫu trong phiên (${s.length} mẫu trong giờ mở cửa${h.day ? ', ngày ' + h.day : ''}). Máy chủ ghi mỗi phút khi thị trường mở – biểu đồ sẽ tự xuất hiện ≥2 mẫu. Thị trường đóng cửa nên không có dữ liệu trong phiên để vẽ.</div>`; return; }
+    if (s.length < 2) { $('#in-charts').innerHTML = `<div class="pw-note" style="grid-column:1/-1">Chưa đủ mẫu trong phiên (${s.length} mẫu trong giờ mở cửa${h.day ? (I18N.lang === 'en' ? ', day ' : ', ngày ') + h.day : ''}). Máy chủ ghi mỗi phút khi thị trường mở – biểu đồ sẽ tự xuất hiện ≥2 mẫu. Thị trường đóng cửa nên không có dữ liệu trong phiên để vẽ.</div>`; return; }
     $('#in-charts').innerHTML = [['i1', '% mã tăng giá'], ['i2', 'A − D'], ['i3', 'Up/Down volume'], ['i4', 'TRIN'], ['i5', '% trên giá mở cửa'], ['i6', 'Đỉnh − đáy 52 tuần mới']].map(([i, t]) => mk(i, t)).join('');
-    const xs = s.map((x) => new Date(x.t * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }));
+    const xs = s.map((x) => new Date(x.t * 1000).toLocaleTimeString(I18N.loc(), { hour: '2-digit', minute: '2-digit' }));
     const L = (id, key, color, fmt) => { const ys = s.map((x) => x[key]); if (ys.some((v) => v == null)) return; Charts.line($('#' + id), xs, ys, { height: 200, color, fmt }); };
     L('i1', 'advPct', '#16a34a', (v) => v.toFixed(0) + '%'); L('i2', 'adLine', '#2563eb'); L('i3', 'upDownVol', '#7c3aed', (v) => v.toFixed(2)); L('i4', 'trin', '#dc2626', (v) => v.toFixed(2)); L('i5', 'aOpen', '#0891b2', (v) => v.toFixed(0) + '%');
     Charts.line($('#i6'), xs, s.map((x) => x.nh - x.nl), { height: 200, color: '#d97706' });
