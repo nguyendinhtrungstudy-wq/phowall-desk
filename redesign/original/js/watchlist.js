@@ -2,7 +2,7 @@ PW.init('more');
 const $ = PW.$, esc = PW.esc;
 const quotesPath = '/api/quotes';
 const liveWindow = 90000;
-const viTime = new Intl.DateTimeFormat('vi-VN', {timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'});
+const viTime = I18N.df({timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'});
 const tradeTimes = new Map();
 const rowElements = new Map();
 let sort = { k: 'sym', d: 1 }, selected = null, snapshots = {}, snapshotMeta = {};
