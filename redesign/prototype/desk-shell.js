@@ -39,6 +39,7 @@
       return Array.isArray(list) ? list.filter(item => typeof item === 'string') : defaultWatch;
     } catch { return defaultWatch; }
   };
+  const tr = (text) => window.I18N ? window.I18N.t(text) : text;
   const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
   const normal = (str) => str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replaceAll('đ','d');
   const showStatus = (container, message) => { container.innerHTML = '<p class="region-message">' + esc(message) + '</p>'; };
@@ -78,6 +79,7 @@
         </nav>
         <div class="desk-actions">
           <button class="desk-search" type="button" id="desk-search-open">${icon('search')} <span>Tìm kiếm</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>
+          <div class="desk-lang" role="group" aria-label="Ngôn ngữ / Language" translate="no"><button type="button" data-desk-lang="vi" lang="vi" aria-pressed="true" title="Tiếng Việt">VI</button><button type="button" data-desk-lang="en" lang="en" aria-pressed="false" title="English">EN</button></div>
           <button class="desk-icon-btn" type="button" data-desk-theme aria-label="Chế độ tối"></button>
           <button class="desk-icon-btn desk-menu-open" type="button" id="desk-menu-open" aria-label="Mở menu" aria-controls="desk-mobile-nav" aria-expanded="false">${icon('menu')}</button>
         </div>
@@ -103,6 +105,8 @@
     dropdowns.forEach(item => item.addEventListener('toggle', () => { if (item.open) closeDropdowns(item); }));
     document.addEventListener('click', event => { if (!event.target.closest('.desk-dropdown')) closeDropdowns(); });
     document.querySelector('[data-desk-theme]').addEventListener('click', switchTheme);
+    document.querySelectorAll('[data-desk-lang]').forEach(button => button.addEventListener('click', () => window.I18N?.setLang(button.dataset.deskLang)));
+    window.I18N?.syncButtons();
     const menu = document.querySelector('#desk-mobile-nav');
     const menuButton = document.querySelector('#desk-menu-open');
     menuButton.addEventListener('click', () => {
@@ -183,7 +187,7 @@
       if (!query) { resetSearch(); return; }
       const term = normal(query);
       const local = popular.filter(([symbol, name]) => normal(symbol + ' ' + name).includes(term)).map(([symbol, name]) => ({symbol, name}));
-      const links = onPick ? [] : indexLinks.filter(([name]) => normal(name).includes(term)).slice(0, 5);
+      const links = onPick ? [] : indexLinks.filter(([name]) => normal(name).includes(term) || normal(tr(name)).includes(term)).slice(0, 5);
       results.innerHTML = resultsHtml(local, links) || '<p class="region-message">Đang tìm…</p>';
       timer = setTimeout(async () => {
         const active = new AbortController();

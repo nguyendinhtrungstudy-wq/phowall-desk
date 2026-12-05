@@ -485,3 +485,19 @@
   }
   .desk-home .futures-card { scroll-snap-align:start; }
 }
+
+/* ---- language switch (VI | EN), sits beside the theme toggle ---- */
+.desk-lang { display: inline-flex; align-items: stretch; flex: 0 0 auto; min-height: 42px; border: 1px solid var(--desk-line); border-radius: 4px; background: var(--desk-surface); overflow: hidden; }
+.desk-lang button { appearance: none; border: 0; margin: 0; padding: 0 10px; min-width: 34px; background: transparent; color: var(--desk-muted); font: 700 .74rem/1 var(--desk-sans); letter-spacing: .06em; cursor: pointer; }
+.desk-lang button + button { border-inline-start: 1px solid var(--desk-line); }
+.desk-lang button:hover:not([aria-pressed="true"]) { background: var(--desk-subtle); color: var(--desk-accent); }
+.desk-lang button[aria-pressed="true"] { background: var(--desk-rich); color: var(--desk-bg); cursor: default; }
+.desk-top .desk-lang :focus-visible { outline-offset: -3px; }
+@media (max-width: 680px) {
+  .desk-lang { min-height: 38px; }
+  .desk-lang button { padding: 0 7px; min-width: 29px; font-size: .68rem; letter-spacing: .04em; }
+}
+@media (max-width: 360px) {
+  .desk-lang { min-height: 35px; }
+  .desk-lang button { padding: 0 5px; min-width: 26px; font-size: .64rem; }
+}
