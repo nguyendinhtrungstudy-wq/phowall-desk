@@ -1,9 +1,9 @@
 export const byId = id => document.getElementById(id);
 export const dayMs = 86400000;
 export const isoDay = millis => new Date(millis).toISOString().slice(0,10);
-const displayTime = new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'});
+const displayTime = I18N.df({timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'});
 export function localTime(value) {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value.split('-').reverse().join('/');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return I18N.lang === 'en' ? value.split('-').map((x,i)=>i?x:x).slice(1).concat(value.slice(0,4)).join('/') : value.split('-').reverse().join('/');
   const ms = typeof value === 'number' ? value : Date.parse(value);
   return Number.isFinite(ms) ? displayTime.format(ms) : '—';
 }

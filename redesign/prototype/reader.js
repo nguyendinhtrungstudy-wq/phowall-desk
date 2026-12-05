@@ -19,7 +19,7 @@ const official = original && Object.hasOwn(officialPatterns,original.hostname) &
 field('article-title').textContent = title || 'Chưa tìm thấy bài viết';
 document.title = (title || 'Trình đọc')+' · Phố Wall Desk';
 const published = new Date(entry.get('d') || '');
-field('article-meta').textContent = [sourceName,Number.isNaN(+published) ? '' : published.toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'long',timeStyle:'short'})].filter(Boolean).join(' · ');
+field('article-meta').textContent = [sourceName,Number.isNaN(+published) ? '' : published.toLocaleString(I18N.loc(),{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'long',timeStyle:'short'})].filter(Boolean).join(' · ');
 const summary = entry.get('b')?.trim();
 const hasSummary = Boolean(summary && summary !== title?.trim());
 field('reader-type').textContent = official ? 'BẢN DỊCH TOÀN VĂN' : hasSummary ? 'TRÍCH ĐOẠN TIẾNG VIỆT' : 'TIÊU ĐỀ TIẾNG VIỆT';

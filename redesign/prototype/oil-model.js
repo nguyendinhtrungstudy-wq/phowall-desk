@@ -9,7 +9,7 @@ const routes = [
   ['ceyhan','Kirkuk đến Ceyhan',2,0.5],
 ];
 const byId = id => document.getElementById(id);
-const format = value => value.toLocaleString('vi-VN',{maximumFractionDigits:2,minimumFractionDigits:2});
+const format = value => value.toLocaleString(I18N.loc(),{maximumFractionDigits:2,minimumFractionDigits:2});
 
 export function clearingPrice(price,world,deficit,supply,demand) {
   if (![price,world,deficit,supply,demand].every(Number.isFinite) || price <= 0 || world <= 0 || deficit >= world || supply < 0 || demand <= 0) return null;

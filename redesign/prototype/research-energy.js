@@ -3,7 +3,7 @@ import {byId,dayMs,isoDay,localTime,status,readJson,plot} from './research-data.
 Desk.mount();
 const setBrentReference = mountOilModel();
 const usd = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
-const vi = new Intl.NumberFormat('vi-VN',{maximumFractionDigits:2});
+const vi = I18N.nf({maximumFractionDigits:2});
 let rows = [], loading = false;
 function draw() {
   const canvas = byId('oil-chart'), styles = getComputedStyle(canvas);
