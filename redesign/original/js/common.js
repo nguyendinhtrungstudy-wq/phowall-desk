@@ -16,7 +16,7 @@
     if (!s) return '—';
     const d = new Date(s); if (isNaN(d)) return s;
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(s);
-    return dateOnly ? d.toLocaleDateString('vi-VN') : d.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit', day: '2-digit', month: '2-digit' });
+    return dateOnly ? d.toLocaleDateString(I18N.loc()) : d.toLocaleString(I18N.loc(), { hour: '2-digit', minute: '2-digit', second: '2-digit', day: '2-digit', month: '2-digit' });
   };
   PW.errText = (e, fallback) => {
     const fb = fallback || 'Không tải được dữ liệu. Thử tải lại trang.';
@@ -124,7 +124,7 @@
     if (s < 90) return 'vừa xong';
     if (s < 3600) return Math.round(s / 60) + ' phút trước';
     if (s < 86400) return Math.round(s / 3600) + ' giờ trước';
-    return new Date(iso).toLocaleDateString('vi-VN', { day: 'numeric', month: 'short', year: 'numeric' });
+    return new Date(iso).toLocaleDateString(I18N.loc(), { day: 'numeric', month: 'short', year: 'numeric' });
   };
   PW.sym = (s) => String(s || '').replace(/^\./, '');
   PW.label = (s) => ({ '.SPX': 'S&P 500', '.IXIC': 'Nasdaq', '.DJI': 'Dow Jones', '.RUT': 'Russell 2000', '.VIX': 'VIX', '.NDX': 'Nasdaq 100' }[s] || s);
