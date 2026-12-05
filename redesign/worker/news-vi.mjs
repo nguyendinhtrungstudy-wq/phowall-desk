@@ -65,18 +65,20 @@ async function vietnameseTexts(strings,env) {
 }
 
 async function newsVietnamese(url,env) {
+  // ?lang=en (sent by the English UI): return the publisher's original English text, no machine translation.
+  const english = url.searchParams.get('lang') === 'en';
   try {
     if (url.pathname === '/api/article/eia') {
       const id = url.searchParams.get('id') || '';
       if (!eiaIdPattern.test(id)) return jsonError('Mã bài không hợp lệ.',400);
       const paragraphs = await eiaText(id);
-      return researchJson({paragraphs:await vietnameseTexts(paragraphs,env)});
+      return researchJson({paragraphs:english ? paragraphs : await vietnameseTexts(paragraphs,env)});
     }
     if (url.pathname === '/api/article/official') {
       const link = officialNewsLink(url.searchParams.get('url'));
       if (!link) return jsonError('Chưa có bản toàn văn cho nguồn này.',400);
       const article = await officialArticle(link);
-      return researchJson({source:article.source,paragraphs:await vietnameseTexts(article.paragraphs,env)});
+      return researchJson({source:article.source,paragraphs:english ? article.paragraphs : await vietnameseTexts(article.paragraphs,env)});
     }
     const feed = url.searchParams.get('feed') || 'all';
     const symbol = url.searchParams.get('symbol');
@@ -99,6 +101,9 @@ async function newsVietnamese(url,env) {
       stories = await response.json();
     }
     const rows = stories.filter(row => row.title && /^https?:\/\//i.test(row.link)).slice(offset,offset+limit);
+    if (english) {
+      return Response.json(rows.map(row => ({...row,title:eiaPlain(row.title),summary:eiaPlain(row.summary || ''),fullText:Boolean(officialNewsLink(row.link))})),{headers:{...robotHeader,'Cache-Control':'private,no-cache','X-PW-Source':'RSS','X-PW-Fresh':'news','Content-Language':'en'}});
+    }
     const strings = rows.flatMap(row => [eiaPlain(row.title),eiaPlain(row.summary || '')]);
     const translated = await vietnameseTexts(strings,env);
     return Response.json(rows.map((row,i) => ({...row,title:translated[i*2],summary:translated[i*2+1],fullText:Boolean(officialNewsLink(row.link))})),{headers:{...robotHeader,'Cache-Control':'private,no-cache','X-PW-Source':'RSS','X-PW-Fresh':'news','Content-Language':'vi'}});

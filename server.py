@@ -3432,7 +3432,7 @@ def price_reaction(sym, date, accepted):
     else:
         base, tgt, rd = h[i - 1]['c'], h[i]['c'], h[i]['d']
     if not base or not tgt: return None
-    return {'reportDate': date, 'reactionDate': rd, 'timing': 'sau giờ đóng cửa' if after else 'trước/trong giờ giao dịch', 'pct': (tgt / base - 1) * 100}
+    return {'reportDate': date, 'reactionDate': rd, 'timing': 'sau giờ đóng cửa' if after else 'trước/trong giờ giao dịch', 'timingEn': 'after the close' if after else 'before/during market hours', 'pct': (tgt / base - 1) * 100}
 
 def er_analysis(sym):
     sym = sym.upper()
@@ -3486,9 +3486,13 @@ def er_analysis(sym):
     if k8 and quarters and _dd(quarters[-1]['end'], k8[0]['date']) > 45:
         pending = f'Báo cáo mới nhất đã công bố ngày {k8[0]["date"]} (8-K) nhưng 10-Q của quý đó chưa được nộp lên SEC, nên bảng số liệu XBRL mới tới quý kết thúc {quarters[-1]["end"]}. Số liệu quý mới nhất xem ở trích đoạn thông cáo và bảng EPS thực tế/dự báo.'
     summary = er_summary_vi(sym, title, quarters, surprises, reactions, bool(outlook or pts), nxt)
+    summary_en = er_summary_en(sym, title, quarters, surprises, reactions, bool(outlook or pts), nxt)
+    pending_en = None
+    if pending:
+        pending_en = f'The latest report was released on {k8[0]["date"]} (8-K) but the 10-Q for that quarter has not been filed with the SEC yet, so the XBRL table only runs to the quarter ending {quarters[-1]["end"]}. For the newest quarter, see the press-release excerpt and the actual/consensus EPS table.'
     return {'symbol': sym, 'name': title, 'cik': cik, 'quarters': quarters, 'surprises': surprises, 'reactions': reactions,
             'pressRelease': {'url': pr_url, 'filed': pr_date, 'points': pts, 'outlook': outlook, 'error': pr_text},
-            'nextEarnings': nxt, 'pendingQuarter': pending, 'summary': summary,
+            'nextEarnings': nxt, 'pendingQuarter': pending, 'summary': summary, 'summaryEn': summary_en, 'pendingQuarterEn': pending_en,
             'sources': ['SEC EDGAR XBRL companyfacts (10-Q/10-K)', 'SEC EDGAR 8-K Item 2.02 / EX-99.1', 'Nasdaq earnings-surprise (consensus EPS do Zacks)', 'Nasdaq historical prices']}
 
 def er_summary_vi(sym, name, qs, sur, rx, has_pr, nxt):
@@ -3528,6 +3532,50 @@ def er_summary_vi(sym, name, qs, sur, rx, has_pr, nxt):
     else: L.append('Không đọc được triển vọng/hướng dẫn tự động từ 8-K gần nhất – hãy mở thông cáo gốc.')
     if nxt: L.append(f'Lịch báo cáo tiếp theo (theo CNBC): {nxt}.')
     L.append('Đây là bản tóm tắt tự động theo quy tắc từ dữ liệu công khai, không phải khuyến nghị đầu tư. Doanh thu dự báo đồng thuận không có nguồn miễn phí nên không so sánh được.')
+    return L
+
+def _en_b(v):
+    a = abs(v)
+    return f'${v / 1e9:.2f}B' if a >= 1e9 else f'${v / 1e6:.0f}M'
+
+def er_summary_en(sym, name, qs, sur, rx, has_pr, nxt):
+    """English twin of er_summary_vi (same rules, same data)."""
+    L = []
+    if not qs: return ['Not enough quarterly data from the SEC to analyse.']
+    q = qs[-1]
+    head = f'{sym} ({name}) - quarter ended {q["end"]}:'
+    parts = []
+    if q.get('revenue'):
+        s = f'revenue {_en_b(q["revenue"])}'
+        if q.get('revYoY') is not None: s += f', {"up" if q["revYoY"] >= 0 else "down"} {abs(q["revYoY"]):.1f}% year over year'
+        if q.get('revQoQ') is not None: s += f' and {"up" if q["revQoQ"] >= 0 else "down"} {abs(q["revQoQ"]):.1f}% from the prior quarter'
+        parts.append(s)
+    if q.get('eps') is not None: parts.append(f'diluted EPS ${q["eps"]:.2f}' + (f' ({q["epsYoY"]:+.1f}% YoY)' if q.get('epsYoY') is not None else ''))
+    if parts: L.append(head + ' ' + '; '.join(parts) + '.')
+    if sur:
+        s0 = sur[0]; beats = sum(1 for s in sur if (s['surprise'] or 0) > 0); n = len(sur)
+        if s0['surprise'] is not None and s0['est'] is not None:
+            L.append(f'Latest report ({s0["date"]}): actual non-GAAP EPS {num(s0["eps"]):.2f} vs consensus {s0["est"]:.2f} -> {"beat" if s0["surprise"] > 0 else "missed" if s0["surprise"] < 0 else "met"} expectations by {abs(s0["surprise"]):.1f}%.')
+        L.append(f'Over the last {n} quarters with consensus data, the company beat EPS estimates in {beats}/{n}.')
+    m_now, m4 = q, (qs[-5] if len(qs) >= 5 else None)
+    mt = []
+    for key, lab in (('grossM', 'gross margin'), ('opM', 'operating margin'), ('netM', 'net margin')):
+        if m_now.get(key) is not None and m4 and m4.get(key) is not None:
+            dl = m_now[key] - m4[key]
+            mt.append(f'{lab} {m_now[key]:.1f}% ({"+" if dl >= 0 else ""}{dl:.1f} pts vs the same quarter last year)')
+    if mt: L.append('Margin trend: ' + '; '.join(mt) + '.')
+    if len(qs) >= 4:
+        growth = [x.get('revYoY') for x in qs[-4:] if x.get('revYoY') is not None]
+        if len(growth) >= 3:
+            tr = 'accelerating' if growth[-1] > growth[0] + 1 else 'slowing' if growth[-1] < growth[0] - 1 else 'fairly stable'
+            L.append(f'YoY revenue growth is {tr} (from {growth[0]:.1f}% to {growth[-1]:.1f}% over the last {len(growth)} quarters).')
+    if rx:
+        r0 = rx[0]; avg = sum(abs(r['pct']) for r in rx) / len(rx); up = sum(1 for r in rx if r['pct'] > 0)
+        L.append(f'Price reaction after the latest report ({r0["reportDate"]}): {r0["pct"]:+.1f}% (measured on the {r0["reactionDate"]} session, report released {r0.get("timingEn") or r0["timing"]}). Over the last {len(rx)} reports the average move was +/-{avg:.1f}%, up {up}/{len(rx)} times.')
+    if has_pr: L.append('The earnings press release (8-K, EX-99.1) includes an outlook/guidance section - see the excerpt below and read the original on the SEC site.')
+    else: L.append('The outlook/guidance could not be read automatically from the latest 8-K - open the original press release.')
+    if nxt: L.append(f'Next earnings date (per CNBC): {nxt}.')
+    L.append('This is an automatic, rule-based summary of public data, not investment advice. Consensus revenue has no free source, so it cannot be compared.')
     return L
 
 

@@ -20,6 +20,7 @@ function publicDescription(html) {
 }
 
 async function newsPreview(url,env) {
+  const english = url.searchParams.get('lang') === 'en';
   let target;
   try {
     target = new URL(url.searchParams.get('url'));
@@ -27,8 +28,8 @@ async function newsPreview(url,env) {
         !previewPublishers.get(target.hostname)?.test(target.pathname) || target.pathname.length>420) throw Error();
   } catch {return jsonError('Nguồn chưa có phần giới thiệu công khai để đọc.',400);}
   target.search='';target.hash='';
-  const key=target.href,now=Date.now();
-  const hit=previewCache.get(key);
+  const key=target.href,now=Date.now(),cacheKey=english ? key+'#en' : key;
+  const hit=previewCache.get(cacheKey);
   if (hit?.until>now) return researchJson(hit.data);
   try {
     const response=await fetch(key,{redirect:'manual',headers:{Accept:'text/html'},signal:AbortSignal.timeout(6000)});
@@ -46,10 +47,10 @@ async function newsPreview(url,env) {
       }
     } finally {await stream.cancel().catch(()=>{});}
     const text=publicDescription(head.split(/<\/head\s*>/i)[0]);
-    const [description]=text ? await vietnameseTexts([text],env) : [''];
+    const [description]=text ? (english ? [text] : await vietnameseTexts([text],env)) : [''];
     const data={description};
     if(previewCache.size>=500)previewCache.delete(previewCache.keys().next().value);
-    previewCache.set(key,{data,until:now+3600000});
+    previewCache.set(cacheKey,{data,until:now+3600000});
     return researchJson(data);
   } catch {return researchJson({description:''});}
 }
