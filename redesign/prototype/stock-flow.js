@@ -2,8 +2,8 @@ import {byId,localTime,readJson} from './research-data.js';
 import {minute,nyDay,inRegularHours,flowBook} from './stock-flow-model.js';
 
 Desk.mount();
-const compact = new Intl.NumberFormat('vi-VN',{notation:'compact',maximumFractionDigits:2});
-const plain = new Intl.NumberFormat('vi-VN',{maximumFractionDigits:0});
+const compact = I18N.nf({notation:'compact',maximumFractionDigits:2});
+const plain = I18N.nf({maximumFractionDigits:0});
 const initial = byId('flow-symbols').value;
 const urlSymbols = new URLSearchParams(location.search).get('symbols');
 if(urlSymbols)byId('flow-symbols').value=urlSymbols;

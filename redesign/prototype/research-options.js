@@ -49,13 +49,13 @@ byId('contracts').addEventListener('click',event => {
 });
 function paintTape() {
   drawFrame = undefined;
-  byId('trades-count').textContent = count.toLocaleString('vi-VN');
+  byId('trades-count').textContent = count.toLocaleString(I18N.loc());
   byId('call-value').textContent = count ? money.format(call) : '—';
   byId('put-value').textContent = count ? money.format(put) : '—';
   const kind = byId('options-kind').value, min = Number(byId('options-min').value);
   const filtered = received.filter(item => (!kind || item.kind === kind) && item.premium >= min);
   byId('options-tape').innerHTML = filtered.slice(0,80).map(item =>
-    `<tr><td>${localTime(item.time)}</td><td>${item.symbol}</td><td>${item.kind === 'C' ? 'Call' : 'Put'}</td><td>${price.format(item.price)}</td><td>${item.size.toLocaleString('vi-VN')}</td><td>${money.format(item.premium)}</td></tr>`
+    `<tr><td>${localTime(item.time)}</td><td>${item.symbol}</td><td>${item.kind === 'C' ? 'Call' : 'Put'}</td><td>${price.format(item.price)}</td><td>${item.size.toLocaleString(I18N.loc())}</td><td>${money.format(item.premium)}</td></tr>`
   ).join('') || '<tr><td colspan="6">' + (count ? 'Không có giao dịch khớp bộ lọc trong các giao dịch mới nhất.' : 'Chưa nhận giao dịch từ OPRA.') + '</td></tr>';
 }
 function onTrade(trade) {
