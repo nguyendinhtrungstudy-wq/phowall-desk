@@ -29,7 +29,7 @@ function draw() {
   $('#sc-tbl').innerHTML = '<thead><tr>' + cols.map(([k, l]) => `<th class="${['s', 'n', 'sec', 'ind'].includes(k) ? 'l' : ''}" data-s="${k}" style="cursor:pointer">${l}${sort.k === k ? (sort.d > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '<th></th></tr></thead><tbody>' +
     rows.slice(page * PS, page * PS + PS).map((r) => `<tr><td><a href="/stock.html?symbol=${r.s}">${r.s}</a></td><td class="l"><span class="nm">${esc(r.n)}</span></td><td>${PW.n(r.p)}</td><td class="${PW.cls(r.c)}">${r.c > 0 ? '+' : ''}${PW.n(r.c)}</td><td class="${PW.cls(r.cp)}">${PW.pct(r.cp)}</td><td>${r.v ? PW.big(r.v).replace('$', '') : '—'}</td><td>${r.mc ? PW.big(r.mc) : '—'}</td><td class="l">${esc(r.sec || '')}</td><td class="l"><span class="nm">${esc(r.ind || '')}</span></td><td><a href="/er-analysis.html?symbol=${r.s}">ER</a></td></tr>`).join('') + '</tbody>';
   PW.$$('#sc-tbl th[data-s]').forEach((th) => th.onclick = () => { const k = th.dataset.s; sort = { k, d: sort.k === k ? -sort.d : (['s', 'n', 'sec', 'ind'].includes(k) ? 1 : -1) }; apply(); });
-  $('#sc-count').textContent = `${rows.length.toLocaleString()} / ${all.length.toLocaleString()} cổ phiếu khớp bộ lọc · trang ${page + 1}/${pages}`;
+  $('#sc-count').textContent = `${rows.length.toLocaleString(I18N.loc())} / ${all.length.toLocaleString(I18N.loc())} cổ phiếu khớp bộ lọc · trang ${page + 1}/${pages}`;
   $('#sc-pager').innerHTML = `<button class="pw-btn" id="pg-p" ${page ? '' : 'disabled'}>← Trước</button><button class="pw-btn" id="pg-n" ${page < pages - 1 ? '' : 'disabled'}>Sau →</button>`;
   $('#pg-p').onclick = () => { page--; draw(); }; $('#pg-n').onclick = () => { page++; draw(); };
 }

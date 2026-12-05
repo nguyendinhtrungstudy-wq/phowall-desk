@@ -27,4 +27,5 @@ async function load(more = false) {
 }
 document.addEventListener('click', (e) => { const b = e.target.closest('.pw-tab'); if (b) { cur = b.dataset.k; history.replaceState(null, '', '?feed=' + cur); load(); } });
 $('#nw-more').onclick=()=>load(true);
+I18N.onChange(() => load());
 load(); setInterval(()=>{if(!document.hidden && displayed <= 12)load();},120000);

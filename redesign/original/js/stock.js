@@ -74,3 +74,4 @@ function widgets() {
   }
 }
 PW.rerender = widgets; widgets(); quote(); tech(); news(); setInterval(quote, 10000);
+I18N.onChange(() => { news(); tech(); });
