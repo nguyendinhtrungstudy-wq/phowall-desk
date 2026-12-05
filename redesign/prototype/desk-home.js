@@ -6,7 +6,7 @@ const watch = () => PW.watch.get();
 mount();
 const $ = (selector) => document.querySelector(selector);
 const editionDate = $('#edition-date');
-const dayFormat = new Intl.DateTimeFormat('vi-VN',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'});
+const dayFormat = I18N.df({weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'});
 function updateEditionDate() {
   const now = new Date();
   editionDate.dateTime = now.toISOString();
@@ -21,7 +21,7 @@ const tape = [['.SPX','S&P 500'],['.NDX','Nasdaq 100'],['.DJI','Dow 30'],['.RUT'
 const filters = [['markets','Thị trường'],['investing','Đầu tư & tài chính'],['tech','Công nghệ'],['marketwatch','MarketWatch']];
 const formatPrices = [2,3].map(digits => new Intl.NumberFormat('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits}));
 const number = (value, digits = 2) => value != null && Number.isFinite(Number(value)) ? formatPrices[digits-2].format(value) : '—';
-const dateFormat = new Intl.DateTimeFormat('vi-VN', {day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'});
+const dateFormat = I18N.df({day:'2-digit',month:'2-digit',year:'numeric',timeZone:'Asia/Ho_Chi_Minh'});
 const date = (value) => {
   const parsed = new Date(value);
   return value && Number.isFinite(parsed.getTime()) ? dateFormat.format(parsed) : '';
@@ -365,7 +365,7 @@ listen.addEventListener('click', () => {
   if (speaking) { setSpeaking(false); return; }
   const headlines = squawk.map(story => story.title).join('. ');
   const utterance = new SpeechSynthesisUtterance(headlines);
-  utterance.lang = 'vi-VN';
+  utterance.lang = I18N.loc();
   utterance.rate = 1;
   const message = $('#speech-message');
   message.hidden = true;
@@ -446,6 +446,7 @@ refreshQuotes();
 loadLead();
 loadSquawk();
 selectFeed(filters[0][0]);
+I18N.onChange(() => { updateEditionDate(); loadLead(); loadSquawk(); selectFeed(currentFeed); });
 setInterval(() => { if (!document.hidden) { scheduleQuotePaint(); refreshQuotes(); } }, 15000);
 setInterval(() => { if (!document.hidden) loadSquawk(); }, 60000);
 setInterval(() => { if (!document.hidden) { loadLead(); selectFeed(currentFeed); } }, 300000);
