@@ -1,5 +1,5 @@
 const svgNS='http://www.w3.org/2000/svg';
-const format=new Intl.NumberFormat('vi-VN',{maximumFractionDigits:2});
+const format=I18N.nf({maximumFractionDigits:2});
 const project=([lon,lat])=>[Math.round((lon-29.3)*28.4),Math.round((39.15-lat)*34.4)];
 const routes=[
   {key:'ceyhan',name:'Kirkuk → Ceyhan',color:'#d9adff',label:[290,40],points:[[44.38,35.47],[43.7,35.65],[42.85,36.13],[42.38,37.06],[41.2,37.13],[40.5,37.23],[38.82,37.36],[37.21,37.06],[36.22,36.89],[35.93,36.77]]},

@@ -1,8 +1,8 @@
 import {byId,localTime} from './research-data.js';
 
 const usd = new Intl.NumberFormat('en-US',{style:'currency',currency:'USD',maximumFractionDigits:2});
-const vi = new Intl.NumberFormat('vi-VN',{maximumFractionDigits:2});
-const vi0 = new Intl.NumberFormat('vi-VN',{maximumFractionDigits:0});
+const vi = I18N.nf({maximumFractionDigits:2});
+const vi0 = I18N.nf({maximumFractionDigits:0});
 
 function text(id, value) {
   const el = byId(id);
@@ -12,11 +12,11 @@ function text(id, value) {
 function fmtUsd(v) { return v == null || !Number.isFinite(v) ? '—' : usd.format(v); }
 function fmtN(v, digits=1) {
   if (v == null || !Number.isFinite(v)) return '—';
-  return new Intl.NumberFormat('vi-VN',{maximumFractionDigits:digits}).format(v);
+  return I18N.nf({maximumFractionDigits:digits}).format(v);
 }
 function fmtPct(v) {
   if (v == null || !Number.isFinite(v)) return '—';
-  const n = new Intl.NumberFormat('vi-VN',{maximumFractionDigits:1,signDisplay:'exceptZero'}).format(v);
+  const n = I18N.nf({maximumFractionDigits:1,signDisplay:'exceptZero'}).format(v);
   return n + '%';
 }
 function colorOf(name, fallback) {
@@ -771,7 +771,7 @@ function render(data) {
   text('hz-daily-price', fmtUsd(dailyNo.model_usd));
   text('hz-daily-brent', 'Brent cùng kỳ ' + fmtUsd(daily.brent_usd) +
     (daily.brent_date ? ' (' + localTime(daily.brent_date) + ')' : ''));
-  text('hz-daily-detail', 'Ngày ' + localTime(daily.date) +
+  text('hz-daily-detail', (I18N.lang === 'en' ? 'Daily ' : 'Ngày ') + localTime(daily.date) +
     ': Q_t hiệu chỉnh = ' + fmtN(daily.Q_t_mbpd,2) + ' mb/d, Δ = ' +
     fmtN(dailyNo.delta_mbpd,2) + '. ' + (daily.note || ''));
   text('hz-daily-escort-price', fmtUsd(dailyYes.model_usd));
