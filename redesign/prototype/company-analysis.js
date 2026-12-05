@@ -13,7 +13,7 @@ const quoteMarketCap=quote=>{
   return match ? Number(match[1])*({K:1e3,M:1e6,B:1e9,T:1e12})[match[2].toUpperCase()] : null;
 };
 const validSymbol=/^[A-Z][A-Z0-9.-]{0,9}$/;
-const num=new Intl.NumberFormat('vi-VN',{maximumFractionDigits:2});
+const num=I18N.nf({maximumFractionDigits:2});
 const metric=(value,unit='')=>Number.isFinite(value)?num.format(value)+unit:'—';
 const dollars=value=>Number.isFinite(value)?metric(value/1e9,' tỷ'):'—';
 const ratio=(a,b)=>{const v=quotient(a,b);return v===null?null:v*100;};

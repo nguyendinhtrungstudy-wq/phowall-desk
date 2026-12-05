@@ -2,7 +2,7 @@ import {byId,readJson,localTime,dayMs} from './research-data.js';
 import {dailySignal,latestSession} from './daily-signal-model.js';
 
 const symbol = (new URLSearchParams(location.search).get('symbol') || 'NVDA').trim().toUpperCase();
-const vi = new Intl.NumberFormat('vi-VN',{maximumFractionDigits:2});
+const vi = I18N.nf({maximumFractionDigits:2});
 const num = value => vi.format(value);
 const signed = value => (value>0?'+':'')+num(value);
 const unavailable = label => ({state:'unknown',label,lines:[]});
