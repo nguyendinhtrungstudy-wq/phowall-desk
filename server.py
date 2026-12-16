@@ -187,6 +187,8 @@ def _load_flow_seed():
     return d
 
 def _flow_seed_timestamp(d):
+    if isinstance(d, dict) and d.get('asOf'):
+        return _seed_timestamp(d)
     try:
         asof = (d or {}).get('asof')
         return datetime.strptime(asof, '%Y-%m-%d').replace(tzinfo=timezone.utc).timestamp()
@@ -215,12 +217,18 @@ def _hydrate_flow_seed():
 def _seed_timestamp(d):
     if not isinstance(d, dict):
         return time.time() - 8 * 86400
-    for key in ('asof', 'asOf', 'date'):
+    for key in ('asOf', 'asof', 'date'):
         val = d.get(key)
         if not val:
             continue
+        sval = str(val)
+        if sval.endswith('Z') and len(sval) >= 20:
+            try:
+                return datetime.strptime(sval[:19], '%Y-%m-%dT%H:%M:%S').replace(tzinfo=timezone.utc).timestamp()
+            except Exception:
+                pass
         try:
-            return datetime.fromisoformat(str(val).replace('Z', '')[:19]).timestamp()
+            return datetime.fromisoformat(sval.replace('Z', '')[:19]).timestamp()
         except Exception:
             pass
         try:
@@ -902,7 +910,7 @@ _nasdaq_skip_code = ''
 def nasdaq_blocked():
     return time.time() < _nasdaq_skip_until
 
-def nasdaq(path, timeout=25):
+def nasdaq(path, timeout=25, skip_on_timeout=True):
     """Nasdaq public JSON. After a 403/429/timeout from a datacenter IP, skip further calls briefly
     so pages fall through to Yahoo/CNBC instead of hammering a blocked endpoint."""
     global _nasdaq_skip_until, _nasdaq_skip_code
@@ -921,7 +929,7 @@ def nasdaq(path, timeout=25):
         raise
     except Exception as e:
         msg = str(e).lower()
-        if isinstance(e, TimeoutError) or 'timed out' in msg or 'timeout' in msg:
+        if skip_on_timeout and (isinstance(e, TimeoutError) or 'timed out' in msg or 'timeout' in msg):
             _nasdaq_skip_until = time.time() + 180
             _nasdaq_skip_code = 'timeout'
         raise
@@ -1280,14 +1288,74 @@ def get_bars(sym, tf):
     res.update(kind='intraday', source=src, bars=bars[-{'1m': 2000, '5m': 3000, '15m': 3000, '30m': 2500, '1h': 3000}[tf]:])
     return res
 
+_EARN_HOUR = {'bmo': 'time-pre-market', 'amc': 'time-after-hours', 'dmh': 'time-not-supplied', '': 'time-not-supplied'}
+
+def _earnings_from_nasdaq(date):
+    d = nasdaq(f'/api/calendar/earnings?date={date}', timeout=12)
+    rows = ((d.get('data') or {}).get('rows')) or []
+    return [{'time': r.get('time'), 'symbol': r.get('symbol'), 'name': r.get('name'), 'mktCap': r.get('marketCap'),
+             'epsForecast': r.get('epsForecast'), 'estimates': r.get('noOfEsts'),
+             'lastYearEps': r.get('lastYearEPS'), 'quarter': r.get('fiscalQuarterEnding'),
+             'date': date, 'source': 'Nasdaq'} for r in rows]
+
+def _earnings_from_finnhub(date):
+    key = globals().get('FINNHUB_KEY') or os.environ.get('FINNHUB_API_KEY', '').strip()
+    if not key:
+        raise RuntimeError('Finnhub key not set')
+    rest = globals().get('FINNHUB_REST') or os.environ.get('FINNHUB_REST_URL', 'https://finnhub.io/api/v1')
+    url = rest.rstrip('/') + '/calendar/earnings?from=%s&to=%s' % (date, date)
+    d = json.loads(http_get(url, ua='PhoWallDesk/1.0', headers={'X-Finnhub-Token': key, 'Accept': 'application/json'}, timeout=20))
+    cal = (d or {}).get('earningsCalendar') or []
+    info = {}
+    try:
+        last = _screener_last_good()
+        for r in (last[1] if last else []):
+            if isinstance(r, dict) and r.get('s'):
+                info[str(r['s']).upper()] = (r.get('n'), r.get('mc'))
+    except Exception:
+        pass
+    try:
+        sec = sec_tickers()
+    except Exception:
+        sec = {}
+    out = []
+    for r in cal:
+        sym = str(r.get('symbol') or '').upper()
+        if not sym or str(r.get('date') or '')[:10] != date:
+            continue
+        name, mc = info.get(sym, (None, None))
+        if not name and sym in sec:
+            name = sec[sym][1]
+        eps = r.get('epsEstimate')
+        q, y = r.get('quarter'), r.get('year')
+        out.append({
+            'time': _EARN_HOUR.get(str(r.get('hour') or '').lower(), 'time-not-supplied'),
+            'symbol': sym, 'name': name or sym,
+            'mktCap': ('$' + format(int(mc), ',')) if isinstance(mc, (int, float)) and mc > 0 else None,
+            'epsForecast': ('$%.2f' % eps if eps >= 0 else '($%.2f)' % -eps) if isinstance(eps, (int, float)) else None,
+            'estimates': None, 'lastYearEps': None,
+            'quarter': ('Q%s/%s' % (q, y)) if q and y else None,
+            'revenueEstimate': r.get('revenueEstimate'),
+            'date': date, 'source': 'Finnhub',
+        })
+    if not out and not cal:
+        # Finnhub answered but has nothing for that day (weekend/holiday) - a valid empty calendar.
+        return []
+    return out
+
 def get_earnings(date):
     def go():
-        d = nasdaq(f'/api/calendar/earnings?date={date}')
-        rows = ((d.get('data') or {}).get('rows')) or []
-        return [{'time': r.get('time'), 'symbol': r.get('symbol'), 'name': r.get('name'), 'mktCap': r.get('marketCap'),
-                 'epsForecast': r.get('epsForecast'), 'estimates': r.get('noOfEsts'),
-                 'lastYearEps': r.get('lastYearEPS'), 'quarter': r.get('fiscalQuarterEnding')} for r in rows]
-    return cached('earn:' + date, 900, go)
+        err = None
+        if not nasdaq_blocked():
+            try:
+                return _earnings_from_nasdaq(date)
+            except Exception as e:
+                err = e
+        try:
+            return _earnings_from_finnhub(date)
+        except Exception as e:
+            raise err or e
+    return cached('earn:' + date, 900, go, persist=True, max_stale=2 * 86400, wait=20)
 
 def get_screener(exchange='nasdaq', sort='marketCap', order='desc', limit=50):
     def from_all(all_rows):
@@ -1643,10 +1711,13 @@ def _chain_from_finnhub(sym, max_days=60):
         raise RuntimeError('Finnhub options empty or not entitled')
     return {'spot': float(spot), 'rows': rows, 'source': 'Finnhub options'}
 
+NASDAQ_CHAIN_TIMEOUT = float(os.environ.get('NASDAQ_CHAIN_TIMEOUT', '20'))
+
 def _chain_from_nasdaq(sym, max_days=60):
     today = datetime.now()
     to = today + timedelta(days=max_days)
-    d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all", timeout=8)
+    d = nasdaq(f"/api/quote/{sym}/option-chain?assetclass={asset_class(sym)}&limit=6000&fromdate={today:%Y-%m-%d}&todate={to:%Y-%m-%d}&excode=oprac&callput=callput&money=all&type=all",
+               timeout=NASDAQ_CHAIN_TIMEOUT, skip_on_timeout=False)
     data = d.get('data') or {}
     m = re.search(r'\$([\d,\.]+)', data.get('lastTrade') or '')
     spot = num(m.group(1)) if m else None
@@ -1885,15 +1956,21 @@ def _fetch_gex_from_github(sym):
     Failures are memoized briefly; tokens are never logged.
     """
     s = _gex_valid_sym(sym)
-    if not s or not _GEX_GITHUB_REPO:
+    if not s:
         return None
+    return _fetch_repo_snapshot('data/gex/%s.json' % s, s, _gex_parse_snapshot)
+
+
+def _fetch_repo_snapshot(rel, memo_key, parse):
+    if not _GEX_GITHUB_REPO:
+        return None
+    s = memo_key
     now = time.time()
     with _gex_gh_lock:
         memo = _gex_gh_memo.get(s)
         if memo and memo[0] > now:
             return memo[1]
     token = _gex_github_token()
-    rel = 'data/gex/%s.json' % s
     raw_url = 'https://raw.githubusercontent.com/%s/%s/%s' % (_GEX_GITHUB_REPO, _GEX_GITHUB_REF, rel)
     api_url = 'https://api.github.com/repos/%s/contents/%s?ref=%s' % (
         _GEX_GITHUB_REPO, urllib.parse.quote(rel), urllib.parse.quote(_GEX_GITHUB_REF))
@@ -1911,7 +1988,7 @@ def _fetch_gex_from_github(sym):
     for url, headers in attempts:
         try:
             raw = _gex_github_get(url, headers)
-            parsed = _gex_parse_snapshot(json.loads(raw.decode('utf-8', 'replace')))
+            parsed = parse(json.loads(raw.decode('utf-8', 'replace')))
             if parsed:
                 break
         except urllib.error.HTTPError as e:
@@ -2009,6 +2086,61 @@ def get_gex(sym='SPY'):
     return _gex_unavailable(sym, queued=True)
 
 
+FLOW_MAX_CHAIN_AGE = int(os.environ.get('FLOW_MAX_CHAIN_AGE', str(3 * 3600)))
+
+def _flow_parse_snapshot(d):
+    if not (isinstance(d, dict) and isinstance(d.get('rows'), list) and d.get('rows')):
+        return None
+    return _seed_timestamp(d), d
+
+def _flow_today_et():
+    return (datetime.now(timezone.utc) - timedelta(hours=5)).strftime('%Y-%m-%d')
+
+def _flow_snapshot_rows(snap, syms):
+    want = set(syms)
+    have = set(str(x).upper() for x in (snap.get('symbols') or []))
+    if have and not want.issubset(have):
+        return None
+    return [r for r in snap.get('rows') or [] if str(r.get('symbol') or '').upper() in want]
+
+def _note_set(fetched, stale):
+    m = getattr(_tl, 'meta', None)
+    if m is None: return
+    m['fetched'] = fetched
+    m['stale'] = bool(stale)
+
+def get_flow(syms):
+    key = 'flow:' + ','.join(syms)
+    cands = []
+    live_err = None
+    try:
+        rows = cached(key, 240, lambda: compute_flow(syms), persist=True, max_stale=7 * 86400, bg_refresh=True, wait=10)
+        hit = _cache_get(key)
+        if rows and hit:
+            cands.append((hit[0], rows))
+    except Exception as e:
+        live_err = e
+    snaps = []
+    gh = _fetch_repo_snapshot('data/flow_seed.json', '__flow__', _flow_parse_snapshot)
+    if gh:
+        snaps.append(gh)
+    seed = _load_flow_seed()
+    if seed:
+        snaps.append((_flow_seed_timestamp(seed), seed))
+    for t, snap in snaps:
+        rows = _flow_snapshot_rows(snap, syms)
+        if rows:
+            cands.append((t, rows))
+    if not cands:
+        if live_err:
+            raise live_err
+        return []
+    t, rows = max(cands, key=lambda c: c[0])
+    today = _flow_today_et()
+    rows = [r for r in rows if str(r.get('exp') or '9999') >= today]
+    _note_set(t, time.time() - t > 1800)
+    return rows
+
 def compute_flow(symbols, min_premium=250_000):
     out, fetched, failed = [], 0, []
     symbols = [s.strip().upper() for s in symbols if str(s).strip()]
@@ -2023,6 +2155,10 @@ def compute_flow(symbols, min_premium=250_000):
     for sym, ch, err in results:
         if err or not ch:
             failed.append('%s: %s' % (sym, err or 'empty'))
+            continue
+        hit = _cache_get('chain:' + sym)
+        if hit and time.time() - hit[0] > FLOW_MAX_CHAIN_AGE:
+            failed.append('%s: chain is a stale last-good copy' % sym)
             continue
         fetched += 1
         S = ch.get('spot')
@@ -3906,7 +4042,7 @@ SRC = {  # path -> (source, class)  class: realtime | delayed | eod | daily | qu
     '/api/history': ('Daily history (Yahoo / CNBC / Stooq / Nasdaq)', 'eod'),
     '/api/bars': ('CNBC chart (intraday) + Nasdaq historical (daily); live ticks from Finnhub (IEX) when enabled', 'realtime'),
     '/api/technicals': ('Nasdaq historical prices (own calculation)', 'eod'),
-    '/api/earnings': ('Nasdaq earnings calendar (Zacks)', 'daily'),
+    '/api/earnings': ('Nasdaq earnings calendar (Zacks); Finnhub earnings calendar as fallback', 'daily'),
     '/api/screener': ('Stock screener (Nasdaq or CNBC live quotes)', 'delayed'),
     '/api/screener/all': ('Stock screener (Nasdaq or CNBC live quotes)', 'delayed'),
     '/api/gex': ('Option chain (Yahoo or Nasdaq, ~15 min delayed, OI = prior close) + own Black-Scholes', 'delayed'),
@@ -4033,26 +4169,7 @@ def api(path, q):
         return get_gex(g('symbol', 'SPY'))
     if path == '/api/flow':
         syms = [s.strip().upper() for s in (g('symbols') or FLOW_DEFAULT).split(',') if s.strip()] or FLOW_DEFAULT.split(',')
-        key = 'flow:' + ','.join(syms)
-        try:
-            rows = cached(key, 240, lambda: compute_flow(syms),
-                          persist=True, max_stale=7 * 86400, bg_refresh=True, wait=10)
-        except Exception:
-            seed = _load_flow_seed()
-            if seed and seed.get('rows'):
-                _note(_flow_seed_timestamp(seed), True)
-                return seed['rows']
-            raise
-        if not rows:
-            hit = _cache_get(key, load_disk=True)
-            if hit and hit[1]:
-                _note(hit[0], True)
-                return hit[1]
-            seed = _load_flow_seed()
-            if seed and seed.get('rows'):
-                _note(_flow_seed_timestamp(seed), True)
-                return seed['rows']
-        return rows
+        return get_flow(syms)
     if path == '/api/rrg':
         syms = (g('symbols') or ','.join(SECTORS)).split(',')
         return cached('rrg:' + ','.join(syms) + (g('bench') or ''), 1800, lambda: compute_rrg(syms, g('bench', 'SPY')),

@@ -203,6 +203,14 @@ def _import_server():
     return server
 
 
+def _reset_nasdaq(server):
+    try:
+        server._nasdaq_skip_until = 0
+        server._nasdaq_skip_code = ''
+    except Exception:
+        pass
+
+
 def _reset_yahoo(server):
     try:
         with server._yahoo_lock:
@@ -286,7 +294,11 @@ def run_shard(args):
     event = os.environ.get('GITHUB_EVENT_NAME', '')
     force = os.environ.get('GEX_FORCE', '').strip() in ('1', 'true', 'yes')
     mode = _resolve_mode(args.mode)
-    if event == 'schedule' and not force and not _in_us_hours():
+    # GitHub fires scheduled runs late and only a few times a day, often outside US hours.
+    # Run anyway: outside the session the chain still holds the latest session (merge skips unchanged files).
+    # Set GEX_HOURS_ONLY=1 to restore the old skip.
+    hours_only = os.environ.get('GEX_HOURS_ONLY', '').strip() in ('1', 'true', 'yes')
+    if event == 'schedule' and hours_only and not force and not _in_us_hours():
         print('outside US-hours window; skipping scheduled run')
         return 0
 
@@ -311,6 +323,9 @@ def run_shard(args):
     for i, sym in enumerate(mine):
         if i:
             time.sleep(PAUSE_S)
+        if consecutive_429 == 0:
+            # One slow chain (SPY) must not put Nasdaq into skip-mode for the rest of the shard.
+            _reset_nasdaq(server)
         try:
             data = _compute_gex(server, sym)
             if not (isinstance(data, dict) and data.get('strikes')):
@@ -326,6 +341,19 @@ def run_shard(args):
             failed += 1
             failed_syms.append(sym)
             if isinstance(e, FuturesTimeout) or 'Timeout' in kind:
+                # Nasdaq occasionally stalls a single request; retry once after a short pause.
+                time.sleep(4)
+                _reset_nasdaq(server)
+                try:
+                    data = _compute_gex(server, sym)
+                    if isinstance(data, dict) and data.get('strikes'):
+                        path = _write_snapshot(out_dir, sym, data)
+                        print('ok-retry', sym, len(data.get('strikes') or []), '->', path)
+                        ok += 1
+                        failed -= 1
+                        failed_syms.pop()
+                except Exception as e2:
+                    print('retry-fail', sym, type(e2).__name__, e2)
                 continue
             if 'LoadingError' in kind or 'Đang tải' in msg:
                 time.sleep(6)
@@ -349,6 +377,7 @@ def run_shard(args):
                 print('429 backoff', wait, 's')
                 time.sleep(wait)
                 _reset_yahoo(server)
+                _reset_nasdaq(server)
                 try:
                     data = _compute_gex(server, sym)
                     if isinstance(data, dict) and data.get('strikes'):
@@ -386,6 +415,52 @@ def run_shard(args):
     return 0
 
 
+def run_flow(out_path):
+    """Unusual-options snapshot for /api/flow (the Render IP is refused by Nasdaq)."""
+    server = _import_server()
+    syms = server.FLOW_DEFAULT.split(',')
+    ok = []
+    for i, sym in enumerate(syms):
+        if i:
+            time.sleep(PAUSE_S)
+        for attempt in range(3):
+            _reset_nasdaq(server)
+            try:
+                ch = server.get_chain(sym, max_days=45, wait=max(15, SYMBOL_TIMEOUT_S - 5))
+                if ch and ch.get('rows'):
+                    ok.append(sym)
+                    print('chain ok', sym, len(ch['rows']), 'source=', ch.get('source'))
+                    break
+            except Exception as e:
+                # Nasdaq sometimes stalls one request; a retry a few seconds later usually answers.
+                print('chain fail', sym, 'attempt', attempt + 1, type(e).__name__, e)
+                time.sleep(4 + 4 * attempt)
+    if len(ok) < len(syms) // 2:
+        print('flow: too few chains (%d/%d); keeping previous snapshot' % (len(ok), len(syms)))
+        return 0
+    try:
+        rows = server.compute_flow(ok)
+    except Exception as e:
+        print('flow: compute failed', type(e).__name__, e)
+        return 0
+    if not rows:
+        print('flow: no contracts met the thresholds; keeping previous snapshot')
+        return 0
+    now = datetime.now(timezone.utc)
+    snap = {
+        'asof': now.strftime('%Y-%m-%d'),
+        'asOf': now.strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'source': 'Nasdaq option chain',
+        'symbols': syms,
+        'fetchedSymbols': ok,
+        'snapshotOrigin': 'github-actions',
+        'rows': rows,
+    }
+    _write_json(out_path, snap)
+    print('flow snapshot', len(rows), 'rows from', len(ok), 'symbols ->', out_path)
+    return 0
+
+
 def _parse():
     p = argparse.ArgumentParser(description='Refresh or merge GEX snapshots')
     p.add_argument('--shard', type=int, default=int(os.environ.get('GEX_SHARD', '0')))
@@ -395,6 +470,7 @@ def _parse():
     p.add_argument('--merge', default='', help='Directory of shard artifacts to merge')
     p.add_argument('--dest', default=DEFAULT_DEST, help='data/gex destination for --merge')
     p.add_argument('--list-universe', action='store_true')
+    p.add_argument('--flow', default='', help='Write the options-flow snapshot to this path')
     return p.parse_args()
 
 
@@ -405,6 +481,8 @@ def main():
         print('universe', len(universe), 'priority', len(priority))
         print(','.join(universe))
         return 0
+    if args.flow:
+        return run_flow(args.flow)
     if args.merge:
         return merge_snapshots(args.merge, args.dest or DEFAULT_DEST)
     return run_shard(args)
