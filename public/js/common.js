@@ -201,6 +201,7 @@
     { id: 'internals', label: 'Market Internal', href: '/internals.html' },
     { id: 'liquidity', label: 'Liquidity Gauge', href: '/liquidity.html' },
     { id: 'charts', label: 'Đa Biểu Đồ', href: '/charts.html' },
+    { id: 'quant', label: 'Quant', href: '/quant.html' },
     { id: 'more', label: 'Công Cụ', items: [
       ['Đa Biểu Đồ', '/charts.html'], ['Tổng Quan Thị Trường', '/market.html'], ['Watchlist & Vị Thế', '/watchlist.html'], ['Tin Tức Mỹ', '/news.html'], ['Lịch Kinh Tế', '/calendar.html'],
       ['GEX & Dynamic Hedging', '/gex.html'], ['Options Flow', '/flow.html'], ['Dòng Tiền Cá Mập (13F)', '/13f.html'],
