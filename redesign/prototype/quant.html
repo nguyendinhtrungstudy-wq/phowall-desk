@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="vi" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="description" content="Phòng thí nghiệm Quant của Phố Wall Desk: dữ liệu lịch sử, so sánh 6 sàn, cơ bản OpenBB, nến TradingView, KLineChart, heatmap ECharts, volume profile D3, bề mặt biến động 3D Plotly, uPlot tick, mạng lưới 3D và toàn cảnh thị trường Three.js.">
+  <title>Quant Desk · Phố Wall Desk | ElevateGears</title>
+  <link rel="icon" href="/assets/elevategears-avatar.webp" type="image/webp">
+  <link rel="stylesheet" href="/css/fonts.css">
+  <link rel="stylesheet" href="/desk.css">
+  <link rel="stylesheet" href="/quant.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.min.css">
+  <script src="/i18n.js"><\/script>
+  <script src="/i18n-en.js"><\/script>
+  <script src="/desk-shell.js"><\/script>
+</head>
+<body class="desk-interior quant-page">
+  <main id="main-content" class="desk-wrap quant-main">
+    <header class="quant-hero">
+      <div class="quant-hero-copy">
+        <p class="quant-eyebrow">Quant Analyst Desk · 12 Công cụ dữ liệu thật miễn phí</p>
+        <h1>Phòng Phân Tích <em>Quant</em></h1>
+        <p class="quant-sub">Tổng hợp dữ liệu thị trường trực tiếp từ nguồn công khai miễn phí (Binance Data API, Coinbase, Kraken, OKX, Bitstamp, CNBC, Yahoo, SEC EDGAR và chuỗi quyền chọn GEX) — không phí thuê bao, không dữ liệu giả lập.</p>
+      </div>
+      <div class="quant-hero-meta">
+        <div class="quant-status-pill" id="q-global-status"><span class="q-dot"></span><span id="q-status-text">Đang kết nối nguồn dữ liệu…</span></div>
+        <button type="button" class="desk-btn quant-refresh-btn" id="q-refresh-all">Làm mới tất cả</button>
+      </div>
+    </header>
+
+    <section class="quant-toolbar" aria-label="Bộ điều khiển mã và khung thời gian">
+      <div class="quant-sym-row">
+        <form id="q-sym-form" class="quant-sym-form">
+          <label for="q-sym-input" class="quant-label">Mã tài sản</label>
+          <input id="q-sym-input" class="quant-input" type="text" value="BTCUSDT" autocomplete="off" spellcheck="false" placeholder="VD: SPY, NVDA, BTCUSDT">
+          <button type="submit" class="quant-btn primary">Tải dữ liệu</button>
+        </form>
+        <div class="quant-tfs" role="group" aria-label="Khung thời gian">
+          <button type="button" class="q-tf" data-tf="5m">5m</button>
+          <button type="button" class="q-tf" data-tf="15m">15m</button>
+          <button type="button" class="q-tf is-on" data-tf="1h">1h</button>
+          <button type="button" class="q-tf" data-tf="4h">4h</button>
+          <button type="button" class="q-tf" data-tf="1d">1D</button>
+        </div>
+      </div>
+
+      <div class="quant-presets">
+        <div class="quant-preset-group">
+          <span class="quant-preset-lbl">Cổ phiếu Mỹ:</span>
+          <button type="button" class="q-chip" data-sym="SPY">SPY</button>
+          <button type="button" class="q-chip" data-sym="NVDA">NVDA</button>
+          <button type="button" class="q-chip" data-sym="AAPL">AAPL</button>
+          <button type="button" class="q-chip" data-sym="QQQ">QQQ</button>
+          <button type="button" class="q-chip" data-sym="TSLA">TSLA</button>
+          <button type="button" class="q-chip" data-sym="MSFT">MSFT</button>
+          <button type="button" class="q-chip" data-sym="META">META</button>
+        </div>
+        <div class="quant-preset-group">
+          <span class="quant-preset-lbl">Crypto:</span>
+          <button type="button" class="q-chip is-on" data-sym="BTCUSDT">BTCUSDT</button>
+          <button type="button" class="q-chip" data-sym="ETHUSDT">ETHUSDT</button>
+          <button type="button" class="q-chip" data-sym="SOLUSDT">SOLUSDT</button>
+          <button type="button" class="q-chip" data-sym="BNBUSDT">BNBUSDT</button>
+          <button type="button" class="q-chip" data-sym="XRPUSDT">XRPUSDT</button>
+          <button type="button" class="q-chip" data-sym="DOGEUSDT">DOGEUSDT</button>
+        </div>
+      </div>
+
+      <nav class="quant-view-tabs" role="tablist" aria-label="Nhóm công cụ Quant">
+        <button type="button" role="tab" class="q-vtab is-on" data-view="all" aria-selected="true">Tất cả (12)</button>
+        <button type="button" role="tab" class="q-vtab" data-view="charts" aria-selected="false">Biểu đồ &amp; Chỉ báo</button>
+        <button type="button" role="tab" class="q-vtab" data-view="market" aria-selected="false">Thanh khoản &amp; Sàn</button>
+        <button type="button" role="tab" class="q-vtab" data-view="spatial" aria-selected="false">3D &amp; Mạng lưới</button>
+      </nav>
+
+      <div class="quant-stack-strip" aria-label="12 module tích hợp">
+        <a href="#mod-candles" class="q-pill" data-mod="candles">1·4 Lightweight Charts</a>
+        <a href="#mod-kline" class="q-pill" data-mod="kline">5 KLineChart</a>
+        <a href="#mod-vp" class="q-pill" data-mod="vp">7 D3 Volume Profile</a>
+        <a href="#mod-ticks" class="q-pill" data-mod="ticks">9 uPlot Ticks</a>
+        <a href="#mod-exchanges" class="q-pill" data-mod="exchanges">2 Multi-Exchange</a>
+        <a href="#mod-fund" class="q-pill" data-mod="fund">3 OpenBB Fundamentals</a>
+        <a href="#mod-liq" class="q-pill" data-mod="liq">6 ECharts Heatmap</a>
+        <a href="#mod-vol" class="q-pill" data-mod="vol">8 Plotly 3D Vol</a>
+        <a href="#mod-net" class="q-pill" data-mod="net">10 3D Force Graph</a>
+        <a href="#mod-m3d" class="q-pill" data-mod="m3d">11 Three.js 3D</a>
+        <span class="q-pill q-pill-motion">12 Motion UI</span>
+      </div>
+    </section>
+
+    <!-- KPI SUMMARY BAR -->
+    <section class="quant-kpi-bar" id="q-kpi-bar" aria-label="Chỉ số nhanh"></section>
+
+    <!-- SECTION A: CHARTS & INDICATORS -->
+    <div class="quant-grid" data-section="charts">
+      <!-- 1 & 4: Historical Prices + Lightweight Charts Candlesticks -->
+      <article class="q-card q-span-2" id="mod-candles">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">01 · 04 · Binance Public Data / Yahoo · Lightweight Charts</span>
+            <h2>Biểu đồ Nến &amp; Khối lượng Lịch sử</h2>
+          </div>
+          <div class="q-card-meta" id="q-candle-meta">—</div>
+        </div>
+        <div class="q-chart-box" id="q-lw-chart" style="height:380px"></div>
+      </article>
+
+      <!-- 5: KLineChart Custom Indicators -->
+      <article class="q-card q-span-2" id="mod-kline">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">05 · KLineChart · Chỉ báo kỹ thuật tùy biến</span>
+            <h2>Biểu đồ Chỉ báo Kỹ thuật</h2>
+          </div>
+          <div class="q-ind-bar" id="q-ind-bar" role="group" aria-label="Bật tắt chỉ báo">
+            <button type="button" class="q-ind is-on" data-ind="MA">MA</button>
+            <button type="button" class="q-ind" data-ind="EMA">EMA</button>
+            <button type="button" class="q-ind" data-ind="BOLL">BOLL</button>
+            <button type="button" class="q-ind" data-ind="VOL" data-pane="sub">VOL</button>
+            <button type="button" class="q-ind is-on" data-ind="MACD" data-pane="sub">MACD</button>
+            <button type="button" class="q-ind" data-ind="RSI" data-pane="sub">RSI</button>
+            <button type="button" class="q-ind" data-ind="KDJ" data-pane="sub">KDJ</button>
+          </div>
+        </div>
+        <div class="q-chart-box" id="q-kline-chart" style="height:400px"></div>
+      </article>
+
+      <!-- 7: D3 Volume Profile -->
+      <article class="q-card" id="mod-vp">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">07 · D3.js · Phân bổ khối lượng theo mức giá</span>
+            <h2>Volume Profile (POC · VAH · VAL)</h2>
+          </div>
+          <div class="q-card-meta" id="q-vp-meta">—</div>
+        </div>
+        <div class="q-chart-box" id="q-vp-chart" style="height:340px"></div>
+      </article>
+
+      <!-- 9: uPlot Fast Tick Chart -->
+      <article class="q-card" id="mod-ticks">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">09 · uPlot · Biểu đồ tick tốc độ cao</span>
+            <h2>Dòng khớp lệnh &amp; Tick tức thời</h2>
+          </div>
+          <div class="q-card-meta" id="q-tick-meta">—</div>
+        </div>
+        <div class="q-chart-box" id="q-uplot-chart" style="height:340px"></div>
+      </article>
+    </div>
+
+    <!-- SECTION B: EXCHANGES, FUNDAMENTALS & LIQUIDITY -->
+    <div class="quant-grid" data-section="market">
+      <!-- 2: Multi-Exchange API Comparison (CCXT-style) -->
+      <article class="q-card" id="mod-exchanges">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">02 · Multi-Exchange REST (CCXT-style)</span>
+            <h2>So sánh Giá &amp; Spread Đa Sàn</h2>
+          </div>
+          <div class="q-mini-sel">
+            <label for="q-ex-base" class="sr-only">Đồng tiền</label>
+            <select id="q-ex-base" class="quant-select">
+              <option value="BTC">BTC</option>
+              <option value="ETH">ETH</option>
+              <option value="SOL">SOL</option>
+              <option value="XRP">XRP</option>
+              <option value="DOGE">DOGE</option>
+              <option value="ADA">ADA</option>
+              <option value="AVAX">AVAX</option>
+              <option value="LINK">LINK</option>
+            </select>
+          </div>
+        </div>
+        <div class="q-arb-banner" id="q-arb-banner">Đang lấy dữ liệu từ 6 sàn công khai…</div>
+        <div class="q-table-wrap">
+          <table class="q-table" id="q-ex-table">
+            <thead>
+              <tr>
+                <th>Sàn</th>
+                <th>Cặp</th>
+                <th class="num">Giá khớp</th>
+                <th class="num">Bid / Ask</th>
+                <th class="num">Spread</th>
+                <th class="num">KL 24h ($)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="q-footnote" id="q-ex-note">Nguồn công khai không cần API key: Binance Data API, Coinbase, Kraken, OKX, Bitstamp, Binance.US.</p>
+      </article>
+
+      <!-- 3: OpenBB-style Fundamentals & Macro -->
+      <article class="q-card" id="mod-fund">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">03 · OpenBB-style · Tài chính &amp; Vĩ mô</span>
+            <h2>Hồ sơ Cơ bản &amp; Bối cảnh Vĩ mô</h2>
+          </div>
+          <div class="q-card-meta" id="q-fund-meta">—</div>
+        </div>
+        <div class="q-fund-grid" id="q-fund-grid"></div>
+        <div class="q-macro-strip" id="q-macro-strip"></div>
+      </article>
+
+      <!-- 6: ECharts Liquidity Heatmap -->
+      <article class="q-card q-span-2" id="mod-liq">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">06 · Apache ECharts · Bản đồ nhiệt thanh khoản</span>
+            <h2 id="q-liq-title">Bản đồ Thanh khoản Sổ lệnh / Quyền chọn GEX</h2>
+          </div>
+          <div class="q-card-meta" id="q-liq-meta">—</div>
+        </div>
+        <div class="q-chart-box" id="q-echarts-liq" style="height:370px"></div>
+      </article>
+    </div>
+
+    <!-- SECTION C: 3D SURFACES, NETWORKS & LANDSCAPE -->
+    <div class="quant-grid" data-section="spatial">
+      <!-- 8: Plotly 3D Volatility Surface -->
+      <article class="q-card q-span-2" id="mod-vol">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">08 · Plotly.js · Bề mặt Biến động 3D</span>
+            <h2 id="q-vol-title">Bề mặt Biến động 3D (IV / Realized Volatility)</h2>
+          </div>
+          <div class="q-card-meta" id="q-vol-meta">—</div>
+        </div>
+        <div class="q-chart-box" id="q-plotly-vol" style="height:440px"></div>
+      </article>
+
+      <!-- 10: 3D Force Graph Network -->
+      <article class="q-card" id="mod-net">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">10 · 3d-force-graph · Mạng lưới Tương quan 3D</span>
+            <h2>Mạng lưới Tương quan Tài sản 3D</h2>
+          </div>
+          <div class="q-mini-sel">
+            <button type="button" class="q-seg is-on" data-net="equity">Cổ phiếu Mỹ</button>
+            <button type="button" class="q-seg" data-net="crypto">Crypto</button>
+          </div>
+        </div>
+        <div class="q-chart-box q-gl-box" id="q-force-net" style="height:420px"></div>
+        <p class="q-footnote" id="q-net-note">Kéo để xoay 3D, cuộn để phóng to. Nút = tài sản (kích thước theo biến động/thanh khoản), cạnh = hệ số tương quan |r| ≥ 0.48 (xanh: cùng chiều, đỏ: ngược chiều).</p>
+      </article>
+
+      <!-- 11: Three.js 3D Market Landscape -->
+      <article class="q-card" id="mod-m3d">
+        <div class="q-card-head">
+          <div>
+            <span class="q-tag">11 · Three.js · Toàn cảnh Thị trường 3D</span>
+            <h2>Địa hình Thị trường 3D (S&amp;P 500 + Crypto)</h2>
+          </div>
+          <div class="q-card-meta" id="q-m3d-meta">—</div>
+        </div>
+        <div class="q-chart-box q-gl-box" id="q-three-box" style="height:420px">
+          <div class="q-three-tip" id="q-three-tip" hidden></div>
+        </div>
+        <p class="q-footnote" id="q-m3d-note">Kéo chuột để xoay góc nhìn 3D, di chuột vào từng cột để xem mã, ngành, giá thực và % biến động. Chiều cao cột tỉ lệ với biên độ biến động, màu xanh/đỏ theo chiều tăng/giảm.</p>
+      </article>
+    </div>
+  </main>
+
+  <!-- Quant CDN Libraries (all verified HTTP 200) -->
+  <script defer src="https://cdn.jsdelivr.net/npm/motion@11.11.13/dist/motion.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/klinecharts@9.8.12/dist/umd/klinecharts.min.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/uplot@1.6.31/dist/uPlot.iife.min.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"><\/script>
+  <script defer src="https://cdn.jsdelivr.net/npm/3d-force-graph@1.73.4/dist/3d-force-graph.min.js"><\/script>
+  <script defer src="/quant.js"><\/script>
+</body>
+</html>
