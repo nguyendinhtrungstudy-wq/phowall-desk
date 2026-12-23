@@ -5,7 +5,7 @@
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const isEn = () => (window.I18N && window.I18N.lang() === 'en') || document.documentElement.lang === 'en';
+  const isEn = () => (window.I18N && (typeof window.I18N.lang === 'function' ? window.I18N.lang() : window.I18N.lang) === 'en') || document.documentElement.lang === 'en';
   const T = (vi, en) => (isEn() ? en : vi);
   const isDark = () => document.documentElement.dataset.theme === 'dark';
 
@@ -883,6 +883,7 @@
   }
 
   function boot() {
+    if (window.Desk && typeof window.Desk.mount === 'function') window.Desk.mount();
     bindUI();
     animateEl($('.quant-hero'), { opacity: [0, 1], transform: ['translateY(10px)', 'translateY(0px)'] }, { duration: 0.36 });
     loadSymbolBundle();
