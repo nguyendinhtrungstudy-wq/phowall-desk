@@ -4057,6 +4057,14 @@ SRC = {  # path -> (source, class)  class: realtime | delayed | eod | daily | qu
     '/api/heatmap': ('Own build from CNBC quotes of S&P 500 members', 'realtime'),
     '/api/liquidity': ('Fed H.4.1 / US Treasury DTS / NY Fed RRP (or FRED when reachable)', 'daily'),
     '/api/er': ('SEC EDGAR XBRL + 8-K EX-99.1 + Nasdaq consensus EPS', 'quarterly'),
+    '/api/quant/klines': ('Binance Public Data API (crypto) / Yahoo & CNBC (US stocks)', 'realtime'),
+    '/api/quant/exchanges': ('Multi-exchange public REST (Binance, Coinbase, Kraken, OKX, Bitstamp, Binance.US)', 'realtime'),
+    '/api/quant/fundamentals': ('CNBC + SEC EDGAR XBRL + Finnhub / Binance 24h', 'delayed'),
+    '/api/quant/liquidity': ('Binance L2 Orderbook (crypto) / Option Chain GEX (US stocks)', 'realtime'),
+    '/api/quant/volsurface': ('Option Chain OI + 30D Realized Vol / Binance Rolling Vol', 'delayed'),
+    '/api/quant/ticks': ('Binance Live Trades (crypto) / CNBC 1m Intraday (US stocks)', 'realtime'),
+    '/api/quant/network': ('60D US Equity & 72h Crypto Live Return Correlation Network', 'delayed'),
+    '/api/quant/market3d': ('CNBC S&P 500 Live Quotes + Binance 24h Crypto', 'realtime'),
 }
 def _iso_max(vals):
     vals = [v for v in vals if v]
@@ -4203,6 +4211,26 @@ def api(path, q):
         with _lock:
             cache_entries, cache_bytes = len(_cache), _cache.bytes_used
         return {'time': datetime.now().isoformat(timespec='seconds'), 'cacheEntries': cache_entries, 'cacheBytes': cache_bytes, 'dma': {k: DMA_STATE[k] for k in ('ready', 'total', 'running', 'date')}, 'live': live_status()}
+    if path.startswith('/api/quant/'):
+        import quant as _q, sys as _sys
+        _srv = _sys.modules[__name__]
+        if path == '/api/quant/klines':
+            return _q.quant_klines(_srv, g('symbol', 'BTCUSDT'), g('interval', '1h'), int(g('limit', 240)))
+        if path == '/api/quant/exchanges':
+            return _q.quant_exchanges(g('base', 'BTC'))
+        if path == '/api/quant/fundamentals':
+            return _q.quant_fundamentals(_srv, g('symbol', 'NVDA'))
+        if path == '/api/quant/liquidity':
+            return _q.quant_liquidity(_srv, g('symbol', 'BTCUSDT'))
+        if path == '/api/quant/volsurface':
+            return _q.quant_volsurface(_srv, g('symbol', 'SPY'))
+        if path == '/api/quant/ticks':
+            return _q.quant_ticks(_srv, g('symbol', 'BTCUSDT'))
+        if path == '/api/quant/network':
+            return _q.quant_network(_srv, g('mode', 'equity'))
+        if path == '/api/quant/market3d':
+            return _q.quant_market3d(_srv)
+        return None
     if path == '/api/hormuz':
         from hormuz import get_hormuz
         return get_hormuz()

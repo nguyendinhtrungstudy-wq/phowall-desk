@@ -5,6 +5,8 @@ const routes = new Set([
   '/api/flow','/api/gex','/api/heatmap','/api/internals','/api/internals/history','/api/liquidity',
   '/api/live/stream','/api/news','/api/og','/api/quotes','/api/rrg','/api/screener/all','/api/search',
   '/api/symbols','/api/technicals',
+  '/api/quant/klines','/api/quant/exchanges','/api/quant/fundamentals','/api/quant/liquidity',
+  '/api/quant/volsurface','/api/quant/ticks','/api/quant/network','/api/quant/market3d',
 ]);
 const publishers = new Set(['www.cnbc.com','cnbc.com','www.marketwatch.com','marketwatch.com','seekingalpha.com','www.seekingalpha.com','news.google.com']);
 const robotHeader = {};

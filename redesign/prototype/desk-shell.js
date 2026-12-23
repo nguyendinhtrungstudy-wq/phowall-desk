@@ -23,7 +23,7 @@
     {title: 'Tin tức', links: [['Tin tức Mỹ','/news.html'], ['Tin nóng','/squawk.html']]},
     {title: 'Thị trường', links: [['Bàn phân tích thị trường','/research.html'], ['Tổng quan thị trường','/market.html'], ['Watchlist & Vị thế','/watchlist.html'], ['Bản đồ nhiệt','/heatmap.html'], ['Dòng tiền cổ phiếu','/stock-flow.html'], ['Bộ lọc cổ phiếu','/screener.html'], ['Đa biểu đồ','/charts.html'], ['Market Internal','/internals.html'], ['Liquidity Gauge','/liquidity.html']]},
     {title: 'Lịch', links: [['Lịch kinh tế','/calendar.html'], ['Lịch báo cáo tài chính','/er.html'], ['Phân tích ER','/er-analysis.html']]},
-    {title: 'Nghiên cứu', links: [['Options Flow','/flow.html'], ['GEX & Dynamic Hedging','/gex.html'], ['Dầu & Hormuz','/energy.html'], ['Dòng Tiền Cá Mập (13F)','/13f.html'], ['Giao dịch Quốc hội','/congress.html'], ['RRG – Vòng Quay Ngành','/rrg.html'], ['Dữ liệu tài chính 20 năm','/financials.html']]}
+    {title: 'Nghiên cứu', links: [['Options Flow','/flow.html'], ['GEX & Dynamic Hedging','/gex.html'], ['Dầu & Hormuz','/energy.html'], ['Dòng Tiền Cá Mập (13F)','/13f.html'], ['Giao dịch Quốc hội','/congress.html'], ['RRG – Vòng Quay Ngành','/rrg.html'], ['Dữ liệu tài chính 20 năm','/financials.html'], ['Phòng Quant (12 công cụ)','/quant.html']]}
   ];
   const defaultWatch = ['NVDA','AAPL','MSFT','GOOGL','AMZN','META','TSLA','AVGO','MU','AMD'];
   const stockLink = (symbol) => '/stock.html?symbol=' + encodeURIComponent(symbol);
@@ -76,6 +76,7 @@
         <nav class="desk-nav" aria-label="Điều hướng chính">
           ${navLink(['Trang chủ','/'])}
           ${groups.map(group => `<details class="desk-dropdown"><summary class="${group.links.some(([, href]) => isCurrent(href)) ? 'section-current' : ''}">${group.title} ${icon('chevron-down')}</summary><div>${group.links.map(navLink).join('')}</div></details>`).join('')}
+          ${navLink(['Quant','/quant.html'])}
         </nav>
         <div class="desk-actions">
           <button class="desk-search" type="button" id="desk-search-open">${icon('search')} <span>Tìm kiếm</span><kbd>${/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}</kbd></button>
@@ -86,7 +87,7 @@
       </div></header>
       <dialog class="desk-mobile-nav" id="desk-mobile-nav" aria-labelledby="desk-menu-title">
         <div class="dialog-title"><h2 id="desk-menu-title">Điều hướng</h2><button class="desk-icon-btn" type="button" data-close aria-label="Đóng menu">${icon('close')}</button></div>
-        <nav aria-label="Điều hướng di động">${navLink(['Trang chủ','/'])}${groups.map(group => `<div class="mobile-group"><p>${group.title}</p>${group.links.map(navLink).join('')}</div>`).join('')}</nav>
+        <nav aria-label="Điều hướng di động">${navLink(['Trang chủ','/'])}${navLink(['Quant','/quant.html'])}${groups.map(group => `<div class="mobile-group"><p>${group.title}</p>${group.links.map(navLink).join('')}</div>`).join('')}</nav>
       </dialog>
       <dialog class="desk-search-dialog" id="desk-search-dialog" aria-labelledby="desk-search-title">
         <div class="dialog-title"><h2 id="desk-search-title">Tìm kiếm</h2><button class="desk-icon-btn" type="button" data-close aria-label="Đóng tìm kiếm">${icon('close')}</button></div>

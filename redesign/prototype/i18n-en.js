@@ -1470,3 +1470,36 @@ I18N.add({
   "Nến cuối được cập nhật trực tiếp bằng giao dịch Finnhub (sàn IEX, có thể lệch vài cent so với giá gộp toàn thị trường).": "The last candle is updated live from Finnhub trades (IEX exchange; it can differ by a few cents from the consolidated market price).",
   "Ba tuyến đường ống bù {0}% của {1} triệu thùng/ngày gián đoạn qua eo biển.": "Three pipelines offset {0}% of the {1} million barrels/day disrupted through the strait."
 });
+
+I18N.add({
+  "Quant Desk · Phố Wall Desk | ElevateGears": "Quant Desk · Phố Wall Desk | ElevateGears",
+  "Phòng Quant (12 công cụ)": "Quant Desk (12 tools)",
+  "Quant Analyst Desk · 12 Công cụ dữ liệu thật miễn phí": "Quant Analyst Desk · 12 Free Real-Data Tools",
+  "Phòng Phân Tích": "Quant",
+  "Tổng hợp dữ liệu thị trường trực tiếp từ nguồn công khai miễn phí (Binance Data API, Coinbase, Kraken, OKX, Bitstamp, CNBC, Yahoo, SEC EDGAR và chuỗi quyền chọn GEX) — không phí thuê bao, không dữ liệu giả lập.": "Live market analytics powered exclusively by free public sources (Binance Data API, Coinbase, Kraken, OKX, Bitstamp, CNBC, Yahoo, SEC EDGAR & GEX options chains) — zero subscription, zero fake data.",
+  "Đang kết nối nguồn dữ liệu…": "Connecting to live feeds…",
+  "Làm mới tất cả": "Refresh all",
+  "Mã tài sản": "Symbol",
+  "Tải dữ liệu": "Load",
+  "Cổ phiếu Mỹ:": "US Stocks:",
+  "Tất cả (12)": "All (12)",
+  "Biểu đồ & Chỉ báo": "Charts & Indicators",
+  "Thanh khoản & Sàn": "Liquidity & Exchanges",
+  "3D & Mạng lưới": "3D & Networks",
+  "Biểu đồ Nến & Khối lượng Lịch sử": "Historical Candlesticks & Volume",
+  "Biểu đồ Chỉ báo Kỹ thuật": "Custom Technical Indicators",
+  "Dòng khớp lệnh & Tick tức thời": "Fast Live Tick & Trade Stream",
+  "So sánh Giá & Spread Đa Sàn": "Multi-Exchange Price & Spread Comparison",
+  "Sàn": "Exchange",
+  "Cặp": "Pair",
+  "Giá khớp": "Last",
+  "KL 24h ($)": "24h Vol ($)",
+  "Nguồn công khai không cần API key: Binance Data API, Coinbase, Kraken, OKX, Bitstamp, Binance.US.": "Free keyless public REST feeds: Binance Data API, Coinbase, Kraken, OKX, Bitstamp, Binance.US.",
+  "Hồ sơ Cơ bản & Bối cảnh Vĩ mô": "Fundamentals & Macro Context",
+  "Bản đồ Thanh khoản Sổ lệnh / Quyền chọn GEX": "Orderbook / Options GEX Liquidity Heatmap",
+  "Bề mặt Biến động 3D (IV / Realized Volatility)": "3D Volatility Surface (IV / Realized Volatility)",
+  "Mạng lưới Tương quan Tài sản 3D": "3D Asset Correlation Network",
+  "Cổ phiếu Mỹ": "US Equities",
+  "Địa hình Thị trường 3D (S&P 500 + Crypto)": "3D Market Landscape (S&P 500 + Crypto)",
+  "Kéo chuột để xoay góc nhìn 3D, di chuột vào từng cột để xem mã, ngành, giá thực và % biến động. Chiều cao cột tỉ lệ với biên độ biến động, màu xanh/đỏ theo chiều tăng/giảm.": "Drag to orbit 3D view, hover any bar to inspect ticker, sector, live price & % change. Bar height scales with move magnitude; green/red shows direction."
+});
