@@ -408,12 +408,25 @@ def quant_fundamentals(srv, symbol='NVDA'):
 
         if is_crypto(sym):
             pair = to_binance_pair(sym)
-            d = _get_json(f'https://data-api.binance.vision/api/v3/ticker/24hr?symbol={pair}', timeout=6)
+            d, src_lbl = None, 'Binance Public Data API + CNBC Macro'
+            for host, lbl in (
+                ('https://data-api.binance.vision', 'Binance Public Data API + CNBC Macro'),
+                ('https://api.binance.us', 'Binance.US Public API + CNBC Macro'),
+            ):
+                try:
+                    d = _get_json(f'{host}/api/v3/ticker/24hr?symbol={pair}', timeout=6)
+                    if isinstance(d, dict) and d.get('lastPrice') is not None:
+                        src_lbl = lbl
+                        break
+                except Exception:
+                    continue
+            if not d:
+                raise RuntimeError(f'Crypto 24h ticker unavailable for {pair}')
             return {
                 'symbol': pair,
                 'assetType': 'crypto',
                 'name': f'{to_crypto_base(pair)} / Tether USD',
-                'source': 'Binance Public Data API + CNBC Macro',
+                'source': src_lbl,
                 'updated': datetime.now(timezone.utc).isoformat(),
                 'price': float(d.get('lastPrice') or 0),
                 'chgPct': float(d.get('priceChangePercent') or 0),
@@ -499,7 +512,20 @@ def quant_liquidity(srv, symbol='BTCUSDT'):
     def build():
         if is_crypto(sym):
             pair = to_binance_pair(sym)
-            d = _get_json(f'https://data-api.binance.vision/api/v3/depth?symbol={pair}&limit=50', timeout=6)
+            d, depth_lbl = None, 'Binance Public Data API L2 Orderbook (top 30 levels/side)'
+            for host, lbl in (
+                ('https://data-api.binance.vision', 'Binance Public Data API L2 Orderbook (top 30 levels/side)'),
+                ('https://api.binance.us', 'Binance.US Public API L2 Orderbook (top 30 levels/side)'),
+            ):
+                try:
+                    d = _get_json(f'{host}/api/v3/depth?symbol={pair}&limit=50', timeout=6)
+                    if isinstance(d, dict) and d.get('bids') and d.get('asks'):
+                        depth_lbl = lbl
+                        break
+                except Exception:
+                    continue
+            if not d:
+                raise RuntimeError(f'Crypto orderbook unavailable for {pair}')
             bids = [(float(p), float(q)) for p, q in (d.get('bids') or [])[:30]]
             asks = [(float(p), float(q)) for p, q in (d.get('asks') or [])[:30]]
             mid = (bids[0][0] + asks[0][0]) / 2.0 if bids and asks else 0.0
@@ -519,7 +545,7 @@ def quant_liquidity(srv, symbol='BTCUSDT'):
             return {
                 'symbol': pair,
                 'mode': 'orderbook',
-                'source': 'Binance Public Data API L2 Orderbook (top 30 levels/side)',
+                'source': depth_lbl,
                 'updated': datetime.now(timezone.utc).isoformat(),
                 'mid': round(mid, 4),
                 'bidNotional': round(bid_notional, 2),
