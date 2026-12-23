@@ -677,7 +677,20 @@ def quant_ticks(srv, symbol='BTCUSDT'):
     def build():
         if is_crypto(sym):
             pair = to_binance_pair(sym)
-            raw = _get_json(f'https://data-api.binance.vision/api/v3/trades?symbol={pair}&limit=120', timeout=6)
+            raw, src_label = None, 'Binance Public Data API (latest 120 live trades)'
+            for host, lbl in (
+                ('https://data-api.binance.vision', 'Binance Public Data API (latest 120 live trades)'),
+                ('https://api.binance.us', 'Binance.US Public API (latest 120 live trades)'),
+            ):
+                try:
+                    raw = _get_json(f'{host}/api/v3/trades?symbol={pair}&limit=120', timeout=6)
+                    if isinstance(raw, list) and raw:
+                        src_label = lbl
+                        break
+                except Exception:
+                    continue
+            if not raw:
+                raise RuntimeError(f'Crypto trades unavailable for {pair}')
             ticks = [{
                 't': round(int(r['time']) / 1000.0, 3),
                 'p': float(r['price']),
@@ -687,7 +700,7 @@ def quant_ticks(srv, symbol='BTCUSDT'):
             return {
                 'symbol': pair,
                 'assetType': 'crypto',
-                'source': 'Binance Public Data API (latest 120 live trades)',
+                'source': src_label,
                 'updated': datetime.now(timezone.utc).isoformat(),
                 'ticks': ticks,
             }
@@ -859,11 +872,18 @@ def quant_market3d(srv):
             except Exception:
                 pass
 
-        # Add top 8 live crypto pairs from Binance Data API
+        # Add top 8 live crypto pairs from Binance Data API (with Binance.US fallback)
         try:
             syms_q = urllib.parse.quote(json.dumps([p for p, _ in CRYPTO_NET_SYMS[:8]], separators=(',', ':')))
-            crows = _get_json(f'https://data-api.binance.vision/api/v3/ticker/24hr?symbols={syms_q}', timeout=6)
-            for r in crows:
+            crows = None
+            for host in ('https://data-api.binance.vision', 'https://api.binance.us'):
+                try:
+                    crows = _get_json(f'{host}/api/v3/ticker/24hr?symbols={syms_q}', timeout=6)
+                    if isinstance(crows, list) and crows:
+                        break
+                except Exception:
+                    continue
+            for r in (crows or []):
                 items.append({
                     'symbol': r['symbol'].replace('USDT', ''),
                     'sector': 'Crypto',
